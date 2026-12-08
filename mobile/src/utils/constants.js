@@ -1,6 +1,17 @@
-// API Configuration
+// Environment-driven API & OAuth configuration (Expo inlines EXPO_PUBLIC_* from mobile/.env)
+const trimTrailingSlash = (value = "") => String(value).trim().replace(/\/+$/, "");
+
 export const API_URL =
+  trimTrailingSlash(process.env.EXPO_PUBLIC_API_URL) ||
   "https://safeher-ji7r.onrender.com/api";
+
+export const SOCKET_URL =
+  trimTrailingSlash(process.env.EXPO_PUBLIC_SOCKET_URL) ||
+  API_URL.replace(/\/api\/?$/, "");
+
+export const GOOGLE_WEB_CLIENT_ID = String(
+  process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID || "",
+).trim();
 
 // Colors - Deep Purple & Pink Theme
 export const COLORS = {
@@ -58,21 +69,18 @@ export const FONTS = {
 
 // Image assets
 export const IMAGES = {
-  logo: require('../../assets/images/safeher-logo.png'),
+  logo: require('../../assets/icon.png'),
   background: require('../../assets/images/safeher-background.png'),
   splash: require('../../assets/images/safeher-splash-floral-background.png'),
   homeBackground: require('../../assets/images/safeher-home-background.png'),
   homeBanner: require('../../assets/images/safeher-home-banner.png'),
   cardBackground: require('../../assets/images/safeher-card-background.png'),
-  communityBanner: require('../../assets/images/safeher-community-banner.png'),
-  communityIllustration: require('../../assets/images/safeher-community-illustration.png'),
   safety: require('../../assets/images/safeher-safety-illustration.png'),
   protection: require('../../assets/images/safeher-protection-illustration.png'),
   support: require('../../assets/images/safeher-support-illustration.png'),
   iconPhone: require('../../assets/images/safeher-icon-phone.png'),
   iconLocation: require('../../assets/images/safeher-icon-location.png'),
   iconShield: require('../../assets/images/safeher-icon-shield.png'),
-  iconCommunity: require('../../assets/images/safeher-icon-community.png'),
   iconHeart: require('../../assets/images/safeher-icon-heart.png'),
   iconChat: require('../../assets/images/safeher-icon-chat.png'),
 };

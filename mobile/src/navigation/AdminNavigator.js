@@ -1,6 +1,7 @@
 import React from 'react';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { Text } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { COLORS, FONTS } from '../utils/constants';
 import AdminDashboardScreen from '../screens/AdminDashboardScreen';
 import AdminHistoryScreen from '../screens/AdminHistoryScreen';
@@ -9,6 +10,9 @@ import AdminUsersScreen from '../screens/AdminUsersScreen';
 const Tab = createBottomTabNavigator();
 
 export default function AdminNavigator() {
+  const insets = useSafeAreaInsets();
+  const bottomPad = Math.max(insets.bottom, 8);
+
   return (
     <Tab.Navigator
       screenOptions={{
@@ -18,9 +22,9 @@ export default function AdminNavigator() {
           backgroundColor: COLORS.cardBg,
           borderTopWidth: 1,
           borderTopColor: COLORS.border,
-          paddingBottom: 8,
+          paddingBottom: bottomPad,
           paddingTop: 8,
-          height: 64,
+          height: 56 + bottomPad,
         },
         tabBarLabelStyle: { fontSize: 12, fontFamily: FONTS.bodyBold },
         headerStyle: {

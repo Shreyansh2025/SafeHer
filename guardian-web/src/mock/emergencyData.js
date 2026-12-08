@@ -1,32 +1,74 @@
-const base = {
-  emergencyId: "105",
-  userName: "Shreyansh",
-  triggerType: "SOS_BUTTON", // SOS_BUTTON | SHAKE | IOT | VOICE | SMARTWATCH
-  latitude: 22.7196,
-  longitude: 75.8577,
-  locationAccuracy: 10,
-  startedAt: "2026-10-07T22:42:11",
-  lastUpdated: "2026-10-07T22:43:12",
-  endedAt: null,
-  contact: { name: "Mother", phone: "+919876543210" },
-  notifications: {
-    whatsapp: "SENT", // SENT | FAILED | PENDING | NOT_AVAILABLE
-    sms: "SENT",
-    voiceCall: "NOT_AVAILABLE",
-  },
+const makeBase = (now = Date.now()) => {
+  const startedAt = new Date(now - 90 * 1000).toISOString();
+  const lastUpdated = new Date(now - 5 * 1000).toISOString();
+
+  return {
+    emergencyId: "DEMO-105",
+    contactId: 101,
+    userName: "Ananya Sharma",
+    triggerType: "SOS_BUTTON", // SOS_BUTTON | SHAKE | IOT | VOICE | SMARTWATCH
+    latitude: 22.7196,
+    longitude: 75.8577,
+    locationAccuracy: 9,
+    startedAt,
+    lastUpdated,
+    endedAt: null,
+    contact: {
+      id: 101,
+      name: "Priya Sharma (Mother)",
+      phone: "+919800001234",
+    },
+    notifications: {
+      whatsapp: "PENDING", // SENT | FAILED | PENDING | NOT_AVAILABLE
+      sms: "PENDING",
+      voiceCall: "PENDING",
+    },
+  };
 };
 
-// Key = token. Real backend mein ye random secure token hoga.
+export function getDemoEmergency(scenarioOrToken = "active") {
+  const key = String(scenarioOrToken || "active").toLowerCase();
+  const now = Date.now();
+  const base = makeBase(now);
+
+  if (key === "active" || key === "abc123") {
+    return { ...base, status: "ACTIVE" };
+  }
+
+  if (key === "resolved" || key === "resolved123") {
+    return {
+      ...base,
+      status: "RESOLVED",
+      endedAt: new Date(now - 10 * 1000).toISOString(),
+      notifications: {
+        whatsapp: "SENT",
+        sms: "SENT",
+        voiceCall: "SENT",
+      },
+    };
+  }
+
+  if (key === "cancelled" || key === "cancelled123") {
+    return {
+      ...base,
+      status: "CANCELLED",
+      endedAt: new Date(now - 30 * 1000).toISOString(),
+      notifications: {
+        whatsapp: "SENT",
+        sms: "SENT",
+        voiceCall: "NOT_AVAILABLE",
+      },
+    };
+  }
+
+  return null;
+}
+
 export const mockEmergencies = {
-  ABC123: { ...base, status: "ACTIVE" },
-  RESOLVED123: {
-    ...base,
-    status: "RESOLVED",
-    endedAt: "2026-10-07T22:55:00",
-  },
-  CANCELLED123: {
-    ...base,
-    status: "CANCELLED",
-    endedAt: "2026-10-07T22:44:00",
-  },
+  active: getDemoEmergency("active"),
+  resolved: getDemoEmergency("resolved"),
+  cancelled: getDemoEmergency("cancelled"),
+  ABC123: getDemoEmergency("active"),
+  RESOLVED123: getDemoEmergency("resolved"),
+  CANCELLED123: getDemoEmergency("cancelled"),
 };

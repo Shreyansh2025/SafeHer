@@ -134,9 +134,19 @@ const handleLocationUpdate = async (emergencyId, latitude, longitude) => {
         { where: { id: emergencyId, status: 'ACTIVE' } }
       );
 
+      // MySQL returns affectedRows === 0 when the coordinates and timestamp
+      // match the existing row (e.g. immediately after Emergency.create).
+      // Re-verify actual ACTIVE status before treating the emergency as ended.
       if (updatedRows === 0) {
-        forgetEmergency(emergencyId);
-        return false;
+        const stillActive = await Emergency.findOne({
+          where: { id: emergencyId, status: 'ACTIVE' },
+          attributes: ['id'],
+        });
+
+        if (!stillActive) {
+          forgetEmergency(emergencyId);
+          return false;
+        }
       }
 
       lastPersist.set(emergencyId, now);
@@ -180,7 +190,7 @@ const getGuardianEmergency = async (token) => {
 
   const [user, contact, events] = await Promise.all([
     User.findByPk(emergency.userId, { attributes: ['name'] }),
-    EmergencyContact.findByPk(link.contactId, { attributes: ['name', 'phone'] }),
+    EmergencyContact.findByPk(link.contactId, { attributes: ['id', 'name', 'phone'] }),
     EmergencyEvent.findAll({
       where: { emergencyId: emergency.id },
       order: [['createdAt', 'DESC']],
@@ -190,6 +200,7 @@ const getGuardianEmergency = async (token) => {
 
   return {
     emergencyId: emergency.id,
+    contactId: link.contactId,
     status: emergency.status,
     userName: user ? user.name : 'SafeHer User',
     triggerType: emergency.triggerType || 'SOS_BUTTON',
@@ -200,7 +211,7 @@ const getGuardianEmergency = async (token) => {
     lastUpdated: emergency.updatedAt,
     endedAt: emergency.endedAt,
     contact: contact
-      ? { name: contact.name, phone: contact.phone }
+      ? { id: contact.id, name: contact.name, phone: contact.phone }
       : null,
     notifications: {
       whatsapp: link.whatsappStatus,
@@ -222,6 +233,7 @@ const emitNotificationUpdate = (guardianLink) => {
   if (!guardianLink) return;
 
   emitToGuardians(guardianLink.emergencyId, 'notification:update', {
+    contactId: guardianLink.contactId,
     whatsapp: guardianLink.whatsappStatus,
     sms: guardianLink.smsStatus,
     voiceCall: guardianLink.callStatus,

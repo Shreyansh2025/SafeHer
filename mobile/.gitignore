@@ -1,0 +1,54 @@
+# Dependencies
+node_modules/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+*.jks
+*.p8
+*.p12
+*.key
+*.pem
+*.mobileprovision
+
+# Expo & Metro
+.expo/
+.metro/
+.metro-health-check*
+dist/
+web-build/
+expo-env.d.ts
+
+# Generated native build folders
+android/
+ios/
+.kotlin/
+
+# Build, coverage & logs
+.dist/
+.build/
+.coverage/
+.coverage.*
+.tmp/
+.temp/
+*.log
+npm-debug.*
+yarn-debug.*
+yarn-error.*
+pnpm-debug.*
+*.tsbuildinfo
+
+# OS & IDE files
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo
+*.bak
+
+# Local agent / tooling metadata
+.agents/
+.claude/

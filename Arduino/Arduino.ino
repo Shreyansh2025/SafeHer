@@ -1,10 +1,18 @@
+// SafeHer Arduino Panic Button, Buzzer & Status Indicator Sketch
+// Wiring notes:
+//   - D2 (BUTTON)     -> Momentary push button to GND (active-LOW)
+//   - D3 (SIGNAL)     -> NodeMCU D7 (GPIO13 / SOS_PIN) via 5V-to-3.3V voltage divider
+//   - D4 (STATUS_PIN) <- NodeMCU D6 (GPIO12 / STATUS_OUT) (3.3V HIGH is valid on 5V Arduino)
+//   - D5 (RED_LED)    -> Active SOS LED (with resistor)
+//   - D6 (GREEN_LED)  -> Safe / Idle LED (with resistor)
+//   - D8 (BUZZER)     -> Passive piezo buzzer
 
 #define BUTTON 2
-#define BUZZER 8
-#define SIGNAL 3
-#define RED_LED 5  // Use D5 for red LED instead; see note below
+#define SIGNAL 3      // Active-LOW SOS trigger output to NodeMCU D7
+#define STATUS_PIN 4  // Active-HIGH backend status input from NodeMCU D6 (separated from D3)
+#define RED_LED 5
 #define GREEN_LED 6
-#define STATUS_PIN 3
+#define BUZZER 8
 
 bool sosActive = false;
 bool backendConfirmedActive = false;
@@ -13,9 +21,9 @@ void setup() {
   pinMode(BUTTON, INPUT_PULLUP);
   pinMode(BUZZER, OUTPUT);
   pinMode(SIGNAL, OUTPUT);
+  pinMode(STATUS_PIN, INPUT);
   pinMode(RED_LED, OUTPUT);
   pinMode(GREEN_LED, OUTPUT);
-  pinMode(STATUS_PIN, INPUT);
 
   digitalWrite(SIGNAL, HIGH);
   digitalWrite(RED_LED, LOW);

@@ -7,6 +7,8 @@ export default function App() {
     <Routes>
       <Route path="/e/:token" element={<EmergencyPage />} />
       <Route path="/emergency/:token" element={<EmergencyPage />} />
+      <Route path="/demo" element={<EmergencyPage demoMode />} />
+      <Route path="/demo/:scenario" element={<EmergencyPage demoMode />} />
       <Route path="*" element={<NotFoundPage />} />
     </Routes>
   );

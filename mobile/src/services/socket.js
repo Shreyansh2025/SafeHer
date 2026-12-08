@@ -1,8 +1,6 @@
 import { io } from 'socket.io-client';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { API_URL } from '../utils/constants';
-
-const SOCKET_URL = API_URL.replace(/\/api\/?$/, '');
+import { SOCKET_URL } from '../utils/constants';
 
 export const socket = io(SOCKET_URL, {
   autoConnect: false,
@@ -30,6 +28,14 @@ export const disconnectSocket = () => {
   if (socket.connected) {
     socket.disconnect();
   }
+};
+
+export const onEmergencyEnded = (handler) => {
+  if (typeof handler !== 'function') return () => {};
+  socket.on('emergencyEnded', handler);
+  return () => {
+    socket.off('emergencyEnded', handler);
+  };
 };
 
 

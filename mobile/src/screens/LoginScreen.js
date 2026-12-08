@@ -1,5 +1,4 @@
 import React, { useState } from "react";
-import { GoogleSignin } from '@react-native-google-signin/google-signin';
 
 import {
   View,
@@ -22,6 +21,7 @@ import {
   SHADOW,
   FONTS,
   IMAGES,
+  GOOGLE_WEB_CLIENT_ID,
 } from "../utils/constants";
 
 import { authAPI } from "../services/api";
@@ -32,9 +32,19 @@ import {
   validateLogin,
 } from "../utils/validation";
 
-GoogleSignin.configure({
-  webClientId: '355962870886-kn9ln5f9vkc88mp9j6pgcsvncovm34fv.apps.googleusercontent.com',
-});
+let googleSigninConfigured = false;
+const getGoogleSignin = () => {
+  try {
+    const { GoogleSignin } = require("@react-native-google-signin/google-signin");
+    if (!googleSigninConfigured && GOOGLE_WEB_CLIENT_ID) {
+      GoogleSignin.configure({ webClientId: GOOGLE_WEB_CLIENT_ID });
+      googleSigninConfigured = true;
+    }
+    return GoogleSignin;
+  } catch (error) {
+    return null;
+  }
+};
 
 export default function LoginScreen({ navigation }) {
   const [email, setEmail] = useState("");
@@ -134,27 +144,43 @@ export default function LoginScreen({ navigation }) {
   };
 
   const handleGoogleLogin = async () => {
-  try {
-    setLoading(true);
-    await GoogleSignin.hasPlayServices();
-    const res = await GoogleSignin.signIn();
-    const idToken = res?.data?.idToken ?? res?.idToken;
-    if (!idToken) {
-      Alert.alert('Cancelled', 'Google sign-in was cancelled');
+    const GoogleSignin = getGoogleSignin();
+    if (!GoogleSignin) {
+      Alert.alert(
+        "Unavailable in Expo Go",
+        "Google Sign-In requires a native SafeHer development build.",
+      );
       return;
     }
-    const response = await authAPI.google(idToken);
-    await login(response.data.data.user, response.data.data.token);
-  } catch (error) {
-    console.log('Google login error:', error.code, error.message);
-    Alert.alert(
-      'Google Login Failed',
-      error.response?.data?.message || error.message || 'Something went wrong'
-    );
-  } finally {
-    setLoading(false);
-  }
-};
+    if (!GOOGLE_WEB_CLIENT_ID) {
+      Alert.alert(
+        "Google Sign-In Not Configured",
+        "Set EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID in mobile/.env before signing in with Google.",
+      );
+      return;
+    }
+
+    try {
+      setLoading(true);
+      await GoogleSignin.hasPlayServices();
+      const res = await GoogleSignin.signIn();
+      const idToken = res?.data?.idToken ?? res?.idToken;
+      if (!idToken) {
+        Alert.alert("Cancelled", "Google sign-in was cancelled");
+        return;
+      }
+      const response = await authAPI.google(idToken);
+      await login(response.data.data.user, response.data.data.token);
+    } catch (error) {
+      console.log("Google login error:", error.code, error.message);
+      Alert.alert(
+        "Google Login Failed",
+        error.response?.data?.message || error.message || "Something went wrong",
+      );
+    } finally {
+      setLoading(false);
+    }
+  };
   // =====================================================
   // FIELD ERROR
   // =====================================================

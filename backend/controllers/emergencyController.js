@@ -2,7 +2,7 @@ const emergencyService = require('../services/emergencyService');
 const { makeVoiceCall } = require("../services/twilioService");
 const trigger = async (req, res) => {
   try {
-    const { latitude, longitude, address, triggerType } = req.body;
+    const { latitude, longitude, address, triggerType, simulate } = req.body || {};
 
     const userId = req.user.id;
 
@@ -20,12 +20,19 @@ const trigger = async (req, res) => {
       longitude,
       address,
       triggerType,
+      { simulate: simulate === true },
     );
 
     let message =
       "SOS triggered successfully. Emergency contacts were notified.";
 
-    if (result.contactsNotified === 0) {
+    if (result.simulated) {
+      message =
+        "Demo SOS simulation started. Simulated alerts and live GPS updates are active.";
+    } else if (result.dispatchStatus === "DISPATCHING") {
+      message =
+        "SOS triggered successfully. Notifying emergency contacts in the background.";
+    } else if (result.contactsNotified === 0) {
       if (result.notifications === 0) {
         message = "SOS recorded, but no emergency contacts are configured.";
       } else {
@@ -121,16 +128,29 @@ const resolve = async (req, res) => {
 
 const testCall = async (req, res) => {
   try {
-    const { phone, name } = req.body;
+    const { phone, name } = req.body || {};
 
-    if (!phone) {
+    if (!phone || typeof phone !== "string") {
       return res.status(400).json({
         success: false,
-        message: "phone is required",
+        message: "A valid phone number string is required",
       });
     }
 
-    const result = await makeVoiceCall(phone, name || "Test User");
+    const cleanedPhone = phone.trim().replace(/[\s\-().]/g, "");
+    if (!/^(\+?\d{10,15})$/.test(cleanedPhone)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid phone number format. Provide 10-15 digits (optional leading +).",
+      });
+    }
+
+    const safeName =
+      typeof name === "string" && name.trim()
+        ? name.trim().slice(0, 80)
+        : "Test User";
+
+    const result = await makeVoiceCall(cleanedPhone, safeName);
 
     return res.status(result.success ? 200 : 502).json(result);
   } catch (error) {

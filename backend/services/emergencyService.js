@@ -6,6 +6,7 @@ const {
 } = require("../models/relation");
 
 const guardianService = require("./guardianService");
+const demoSimulationService = require("./demoSimulationService");
 const { sendWhatsApp ,makeVoiceCall} = require("./twilioService");
 const { sendSMS } = require("./vonageService");
 
@@ -58,6 +59,222 @@ const updateGuardianLinkStatus = async (guardianLink, patch) => {
   }
 };
 
+const extractSettledResult = (settled, channel) => {
+  if (settled.status === "fulfilled" && settled.value) {
+    return settled.value;
+  }
+
+  const reason =
+    settled.status === "rejected"
+      ? settled.reason?.message || String(settled.reason || "Provider error")
+      : "No provider result";
+
+  console.error(`❌ ${channel} exception:`, reason);
+  return { success: false, channel, reason };
+};
+
+const dispatchContactAlerts = async ({
+  contact,
+  notification,
+  guardianLink,
+  guardianUrl,
+  googleMapsLink,
+  userName,
+}) => {
+  const alertMessage = guardianUrl
+    ? `🚨 SAFEHER SOS! ${userName} needs help. Guardian: ${guardianUrl} | Maps: ${googleMapsLink}`
+    : `🚨 SAFEHER SOS! ${userName} needs help. Maps: ${googleMapsLink}`;
+
+  let whatsappResult = { success: false, reason: "Not attempted" };
+  let smsResult = { success: false, reason: "Not attempted" };
+  let callResult = { success: false, reason: "Not attempted" };
+
+  if (!contact.phone) {
+    console.warn("⚠️ Contact has no phone number:", contact.id);
+    await updateGuardianLinkStatus(guardianLink, {
+      whatsappStatus: "FAILED",
+      smsStatus: "FAILED",
+      callStatus: "FAILED",
+    });
+  } else {
+    const [waSettled, smsSettled, callSettled] = await Promise.allSettled([
+      Promise.resolve()
+        .then(() =>
+          sendWhatsApp(
+            contact.phone,
+            alertMessage,
+            userName,
+            guardianUrl || googleMapsLink,
+          ),
+        )
+        .then(async (res) => {
+          await updateGuardianLinkStatus(guardianLink, {
+            whatsappStatus: res?.success ? "SENT" : "FAILED",
+          });
+          return res;
+        })
+        .catch(async (err) => {
+          await updateGuardianLinkStatus(guardianLink, {
+            whatsappStatus: "FAILED",
+          });
+          throw err;
+        }),
+      Promise.resolve()
+        .then(() => sendSMS(contact.phone, alertMessage))
+        .then(async (res) => {
+          await updateGuardianLinkStatus(guardianLink, {
+            smsStatus: res?.success ? "SENT" : "FAILED",
+          });
+          return res;
+        })
+        .catch(async (err) => {
+          await updateGuardianLinkStatus(guardianLink, {
+            smsStatus: "FAILED",
+          });
+          throw err;
+        }),
+      Promise.resolve()
+        .then(() => makeVoiceCall(contact.phone, userName))
+        .then(async (res) => {
+          await updateGuardianLinkStatus(guardianLink, {
+            callStatus: res?.success ? "SENT" : "FAILED",
+          });
+          return res;
+        })
+        .catch(async (err) => {
+          await updateGuardianLinkStatus(guardianLink, {
+            callStatus: "FAILED",
+          });
+          throw err;
+        }),
+    ]);
+
+    whatsappResult = extractSettledResult(waSettled, "whatsapp");
+    smsResult = extractSettledResult(smsSettled, "sms");
+    callResult = extractSettledResult(callSettled, "voice");
+  }
+
+  const contactNotified = Boolean(
+    whatsappResult.success || smsResult.success || callResult.success,
+  );
+
+  if (notification) {
+    try {
+      await notification.update({
+        status: contactNotified ? "SENT" : "FAILED",
+        sentAt: contactNotified ? new Date() : null,
+        message: alertMessage,
+      });
+    } catch (error) {
+      console.error("⚠️ Could not update notification record:", error.message);
+    }
+  }
+
+  return {
+    contactNotified,
+    whatsappSuccess: Boolean(whatsappResult.success),
+    smsSuccess: Boolean(smsResult.success),
+    callSuccess: Boolean(callResult.success),
+  };
+};
+
+const dispatchAlertsInBackground = async ({
+  emergencyId,
+  contactJobs,
+  googleMapsLink,
+  userName,
+}) => {
+  const settledJobs = await Promise.allSettled(
+    contactJobs.map((job) =>
+      dispatchContactAlerts({
+        ...job,
+        googleMapsLink,
+        userName,
+      }),
+    ),
+  );
+
+  let whatsappSent = 0;
+  let whatsappFailed = 0;
+  let smsSent = 0;
+  let smsFailed = 0;
+  let callsPlaced = 0;
+  let callsFailed = 0;
+  let contactsNotified = 0;
+  let contactsFailed = 0;
+
+  for (const settled of settledJobs) {
+    if (settled.status !== "fulfilled") {
+      contactsFailed++;
+      whatsappFailed++;
+      smsFailed++;
+      callsFailed++;
+      console.error("❌ Contact alert fan-out error:", settled.reason?.message || settled.reason);
+      continue;
+    }
+
+    const r = settled.value;
+    if (r.contactNotified) contactsNotified++;
+    else contactsFailed++;
+
+    if (r.whatsappSuccess) whatsappSent++;
+    else whatsappFailed++;
+
+    if (r.smsSuccess) smsSent++;
+    else smsFailed++;
+
+    if (r.callSuccess) callsPlaced++;
+    else callsFailed++;
+  }
+
+  const totalSent = whatsappSent + smsSent + callsPlaced;
+  const totalFailed = whatsappFailed + smsFailed + callsFailed;
+
+  console.log("\n📊 EMERGENCY ALERT SUMMARY (async fan-out)");
+  console.log(`   👥 Contacts: ${contactJobs.length}`);
+  console.log(`   ✅ Contacts notified: ${contactsNotified}`);
+  console.log(`   ❌ Contacts failed: ${contactsFailed}`);
+  console.log(`   💬 WhatsApp: ${whatsappSent} sent, ${whatsappFailed} failed`);
+  console.log(`   📩 SMS: ${smsSent} sent, ${smsFailed} failed`);
+  console.log(`   📞 Calls: ${callsPlaced} placed, ${callsFailed} failed`);
+  console.log(`   📊 Total channels sent: ${totalSent}`);
+  console.log(`   📊 Total channels failed: ${totalFailed}`);
+
+  const eventTasks = [];
+  if (whatsappSent > 0) {
+    eventTasks.push(
+      guardianService.logEvent(emergencyId, "WHATSAPP_SENT", "WhatsApp notification sent"),
+    );
+  }
+  if (whatsappFailed > 0) {
+    eventTasks.push(
+      guardianService.logEvent(emergencyId, "WHATSAPP_FAILED", "WhatsApp notification failed"),
+    );
+  }
+  if (smsSent > 0) {
+    eventTasks.push(
+      guardianService.logEvent(emergencyId, "SMS_SENT", "SMS notification sent"),
+    );
+  }
+  if (smsFailed > 0) {
+    eventTasks.push(
+      guardianService.logEvent(emergencyId, "SMS_FAILED", "SMS notification failed"),
+    );
+  }
+  if (callsPlaced > 0) {
+    eventTasks.push(
+      guardianService.logEvent(emergencyId, "CALL_PLACED", "Voice call placed"),
+    );
+  }
+  if (callsFailed > 0) {
+    eventTasks.push(
+      guardianService.logEvent(emergencyId, "CALL_FAILED", "Voice call failed"),
+    );
+  }
+
+  await Promise.allSettled(eventTasks);
+};
+
 /* =========================================================
    CREATE EMERGENCY
 ========================================================= */
@@ -68,9 +285,11 @@ const createEmergency = async (
   longitude,
   address,
   triggerType = "SOS_BUTTON",
+  options = {},
 ) => {
   try {
     const { lat, lng } = validateCoordinates(latitude, longitude);
+    const simulated = demoSimulationService.isDemoModeEnabled(options);
 
     const user = await User.findByPk(userId);
 
@@ -99,8 +318,9 @@ const createEmergency = async (
     });
 
     // Guardian links are part of the real notification flow. Do not silently
-    // skip link creation because the base URL is missing.
-    if (contacts.length > 0) {
+    // skip link creation because the base URL is missing in live mode.
+    const hasGuardianBaseUrl = Boolean((process.env.GUARDIAN_WEB_URL || "").trim());
+    if (contacts.length > 0 && !simulated) {
       guardianService.getGuardianBaseUrl();
     }
 
@@ -115,18 +335,20 @@ const createEmergency = async (
     await guardianService.logEvent(
       emergency.id,
       "SOS_TRIGGERED",
-      `SOS triggered (${normalizedTriggerType})`,
+      simulated
+        ? `Demo SOS triggered (${normalizedTriggerType})`
+        : `SOS triggered (${normalizedTriggerType})`,
     );
     await guardianService.logEvent(
       emergency.id,
       "EMERGENCY_CREATED",
-      "Emergency created",
+      simulated ? "Simulated emergency created (Demo Mode)" : "Emergency created",
     );
 
     const notificationData = contacts.map((contact) => ({
       emergencyId: emergency.id,
       contactId: contact.id,
-      message: "SafeHer SOS alert",
+      message: simulated ? "SafeHer Demo SOS alert" : "SafeHer SOS alert",
       type: "SOS_ALERT",
       status: "PENDING",
     }));
@@ -138,210 +360,94 @@ const createEmergency = async (
     }
 
     const googleMapsLink = `https://maps.google.com/?q=${lat},${lng}`;
+    const userName = user.name || "SafeHer User";
 
-    let whatsappSent = 0;
-    let whatsappFailed = 0;
-    let smsSent = 0;
-    let smsFailed = 0;
-    let callsPlaced = 0;
-    let callsFailed = 0;
-    let contactsNotified = 0;
-    let contactsFailed = 0;
+    // Create Guardian links upfront so they exist immediately when SOS returns.
+    const linkResults = await Promise.allSettled(
+      contacts.map((contact) =>
+        guardianService.createLink(emergency.id, contact.id),
+      ),
+    );
 
-    for (const contact of contacts) {
+    const contactJobs = contacts.map((contact, idx) => {
       const notification = notificationRecords.find(
         (record) => record.contactId === contact.id,
       );
-
-      let whatsappResult = { success: false, reason: "Not attempted" };
-      let smsResult = { success: false, reason: "Not attempted" };
-      let callResult = { success: false, reason: "Not attempted" };
+      const linkSettled = linkResults[idx];
       let guardianLink = null;
-
-      // CREATE SECURE GUARDIAN LINK AUTOMATICALLY.
-      try {
-        guardianLink = await guardianService.createLink(
-          emergency.id,
-          contact.id,
-        );
-      } catch (error) {
+      if (linkSettled.status === "fulfilled") {
+        guardianLink = linkSettled.value;
+      } else {
         console.error(
           `❌ Guardian link creation failed for contact ${contact.id}:`,
-          error.message,
+          linkSettled.reason?.message || linkSettled.reason,
         );
       }
 
-      const guardianUrl = guardianLink
-        ? guardianService.buildGuardianUrl(guardianLink.token)
-        : null;
+      const guardianUrl =
+        guardianLink && hasGuardianBaseUrl
+          ? guardianService.buildGuardianUrl(guardianLink.token)
+          : null;
 
-      // This URL is what gets sent automatically. No SQL copy/paste is needed.
+      return {
+        contact,
+        notification,
+        guardianLink,
+        guardianUrl,
+      };
+    });
 
-      const alertMessage = guardianUrl
-        ? `🚨 SAFEHER SOS! ${user.name || "User"} needs help. Guardian: ${guardianUrl} | Maps: ${googleMapsLink}`
-        : `🚨 SAFEHER SOS! ${user.name || "User"} needs help. Maps: ${googleMapsLink}`;
-
-      if (guardianUrl) {
-  console.log(`🔗 Guardian Link for ${contact.name}: ${guardianUrl}`);
-}
-      if (!contact.phone) {
-        console.warn("⚠️ Contact has no phone number:", contact.id);
-      } else {
-        try {
-          whatsappResult = await sendWhatsApp(
-            contact.phone,
-            alertMessage,
-            user.name || "SafeHer User",
-            guardianUrl || googleMapsLink,
-          );
-        } catch (error) {
-          console.error("❌ WhatsApp exception:", error.message);
-          whatsappResult = { success: false, reason: error.message };
-        }
-
-        if (whatsappResult.success) {
-          whatsappSent++;
-        } else {
-          whatsappFailed++;
-        }
-
-        await updateGuardianLinkStatus(guardianLink, {
-          whatsappStatus: whatsappResult.success ? "SENT" : "FAILED",
-        });
-
-        try {
-          smsResult = await sendSMS(contact.phone, alertMessage);
-        } catch (error) {
-          console.error("❌ SMS exception:", error.message);
-          smsResult = { success: false, reason: error.message };
-        }
-
-        if (smsResult.success) {
-          smsSent++;
-        } else {
-          smsFailed++;
-        }
-
-        await updateGuardianLinkStatus(guardianLink, {
-          smsStatus: smsResult.success ? "SENT" : "FAILED",
-        });
-
-        try {
-          callResult = await makeVoiceCall(
-            contact.phone,
-            user.name || "a SafeHer user",
-          );
-        } catch (error) {
-          console.error("❌ Voice call exception:", error.message);
-          callResult = { success: false, reason: error.message };
-        }
-
-        if (callResult.success) {
-          callsPlaced++;
-        } else {
-          callsFailed++;
-        }
-
-        await updateGuardianLinkStatus(guardianLink, {
-          callStatus: callResult.success ? "SENT" : "FAILED",
-        });
-      }
-
-      const contactNotified =
-        whatsappResult.success || smsResult.success || callResult.success;
-
-      if (contactNotified) {
-        contactsNotified++;
-
-        if (notification) {
-          await notification.update({
-            status: "SENT",
-            sentAt: new Date(),
-            message: alertMessage,
-          });
-        }
-      } else {
-        contactsFailed++;
-
-        if (notification) {
-          await notification.update({
-            status: "FAILED",
-            sentAt: null,
-            message: alertMessage,
-          });
-        }
-      }
+    if (simulated) {
+      demoSimulationService.startSimulation({
+        emergencyId: emergency.id,
+        userId,
+        contactJobs,
+        startLat: lat,
+        startLng: lng,
+        io,
+        guardianService,
+      });
+    } else if (contactJobs.length > 0) {
+      // Non-blocking multi-channel fan-out: external Twilio/Vonage latency or
+      // trial restrictions never block or time out the SOS trigger HTTP response.
+      void dispatchAlertsInBackground({
+        emergencyId: emergency.id,
+        contactJobs,
+        googleMapsLink,
+        userName,
+      }).catch((err) => {
+        console.error("❌ Unhandled background alert fan-out error:", err.message);
+      });
     }
 
-    const totalSent = whatsappSent + smsSent + callsPlaced;
-    const totalFailed = whatsappFailed + smsFailed + callsFailed;
-
-    console.log("\n📊 EMERGENCY ALERT SUMMARY");
-    console.log(`   👥 Contacts: ${contacts.length}`);
-    console.log(`   ✅ Contacts notified: ${contactsNotified}`);
-    console.log(`   ❌ Contacts failed: ${contactsFailed}`);
-    console.log(`   💬 WhatsApp: ${whatsappSent} sent, ${whatsappFailed} failed`);
-    console.log(`   📩 SMS: ${smsSent} sent, ${smsFailed} failed`);
-    console.log(`   📞 Calls: ${callsPlaced} placed, ${callsFailed} failed`);
-    console.log(`   📊 Total channels sent: ${totalSent}`);
-    console.log(`   📊 Total channels failed: ${totalFailed}`);
-
-    if (whatsappSent > 0) {
-      await guardianService.logEvent(
-        emergency.id,
-        "WHATSAPP_SENT",
-        "WhatsApp notification sent",
-      );
-    }
-    if (whatsappFailed > 0) {
-      await guardianService.logEvent(
-        emergency.id,
-        "WHATSAPP_FAILED",
-        "WhatsApp notification failed",
-      );
-    }
-    if (smsSent > 0) {
-      await guardianService.logEvent(
-        emergency.id,
-        "SMS_SENT",
-        "SMS notification sent",
-      );
-    }
-    if (smsFailed > 0) {
-      await guardianService.logEvent(
-        emergency.id,
-        "SMS_FAILED",
-        "SMS notification failed",
-      );
-    }
-    if (callsPlaced > 0) {
-      await guardianService.logEvent(
-        emergency.id,
-        "CALL_PLACED",
-        "Voice call placed",
-      );
-    }
-    if (callsFailed > 0) {
-      await guardianService.logEvent(
-        emergency.id,
-        "CALL_FAILED",
-        "Voice call failed",
-      );
-    }
+    const guardianLinks = contactJobs
+      .filter((job) => job.guardianUrl)
+      .map((job) => ({
+        contactId: job.contact.id,
+        contactName: job.contact.name,
+        url: job.guardianUrl,
+      }));
 
     return {
       emergency,
       notifications: notificationRecords.length,
-      contactsNotified,
-      contactsFailed,
-      whatsappSent,
-      whatsappFailed,
-      smsSent,
-      smsFailed,
-      callsPlaced,
-      callsFailed,
-      totalSent,
-      totalFailed,
+      simulated,
+      dispatchStatus: simulated
+        ? "SIMULATED"
+        : contactJobs.length > 0
+          ? "DISPATCHING"
+          : "NO_CONTACTS",
+      guardianLinks,
+      contactsNotified: 0,
+      contactsFailed: 0,
+      whatsappSent: 0,
+      whatsappFailed: 0,
+      smsSent: 0,
+      smsFailed: 0,
+      callsPlaced: 0,
+      callsFailed: 0,
+      totalSent: 0,
+      totalFailed: 0,
     };
   } catch (error) {
     console.error("❌ Error creating emergency:", error);
@@ -395,6 +501,7 @@ const resolveEmergency = async (emergencyId, userId) => {
     );
 
     guardianService.forgetEmergency(emergency.id);
+    demoSimulationService.stopSimulation(emergency.id);
 
     if (io) {
       io.to(`guardian:${emergency.id}`).emit("emergency:resolved", {

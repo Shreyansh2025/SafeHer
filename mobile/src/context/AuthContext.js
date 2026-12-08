@@ -1,8 +1,19 @@
 import React, { createContext, useState, useContext, useEffect } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { setAuthFailureHandler } from "../services/api";
+import { stopEmergencyLocationTracking } from "../services/locationService";
+import { disconnectSocket } from "../services/socket";
+import { ACTIVE_SOS_STORAGE_KEY, stopSOSAlarm } from "../services/sosAudioService";
 
-const stopBackgroundSosSafely = async () => {
+const cleanupActiveSessionResources = async () => {
+  stopEmergencyLocationTracking();
+  disconnectSocket();
+  try {
+    await stopSOSAlarm();
+  } catch (_) {}
+  try {
+    await AsyncStorage.removeItem(ACTIVE_SOS_STORAGE_KEY);
+  } catch (_) {}
   try {
     const { stopBackgroundSOS } = require("../services/backgroundSosService");
     await stopBackgroundSOS();
@@ -26,7 +37,7 @@ export const AuthProvider = ({ children }) => {
 
   useEffect(() => {
     const unregister = setAuthFailureHandler(() => {
-      void stopBackgroundSosSafely();
+      void cleanupActiveSessionResources();
       setToken(null);
       setUser(null);
       setAccountType(null);
@@ -68,7 +79,7 @@ export const AuthProvider = ({ children }) => {
 
   const logout = async () => {
     try {
-      await stopBackgroundSosSafely();
+      await cleanupActiveSessionResources();
       await AsyncStorage.multiRemove(["token", "user", "accountType"]);
       setToken(null);
       setUser(null);

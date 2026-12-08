@@ -18,13 +18,35 @@ const STATUS_CONFIG = {
   },
 };
 
-export default function StatusCard({ emergency }) {
+const CONNECTION_LABELS = {
+  live: { text: "● Live stream", cls: "stream-live" },
+  simulated: { text: "● Simulated stream", cls: "stream-demo" },
+  connecting: { text: "◌ Connecting…", cls: "stream-wait" },
+  reconnecting: { text: "◌ Reconnecting…", cls: "stream-wait" },
+  offline: { text: "○ Stream offline", cls: "stream-off" },
+};
+
+export default function StatusCard({
+  emergency,
+  connectionState = "live",
+  isDemo = false,
+}) {
   const cfg = STATUS_CONFIG[emergency.status] || STATUS_CONFIG.CANCELLED;
   const isActive = emergency.status === "ACTIVE";
+  const streamMeta =
+    CONNECTION_LABELS[isDemo ? "simulated" : connectionState] ||
+    CONNECTION_LABELS.connecting;
 
   return (
     <section className={`card status-card ${cfg.cls}`}>
-      <div className="status-title">{cfg.title}</div>
+      <div className="status-top">
+        <div className="status-title">{cfg.title}</div>
+        {isActive ? (
+          <span className={`stream-pill ${streamMeta.cls}`}>
+            {streamMeta.text}
+          </span>
+        ) : null}
+      </div>
       <div className="status-note">{cfg.note}</div>
 
       <dl className="status-grid">

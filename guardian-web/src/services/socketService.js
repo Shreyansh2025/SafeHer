@@ -2,38 +2,108 @@ import { io } from "socket.io-client";
 import { SOCKET_URL, USE_MOCK } from "../config";
 
 /**
- * connectToEmergency(token, handlers, start)
+ * connectToEmergency(token, handlers, start, options)
  * Returns a disconnect() function.
  *
  * Real mode: read-only Socket.IO connection authenticated by the secret
  * Guardian token. Server events:
  *   location:update          { latitude, longitude, accuracy?, timestamp }
- *   notification:update      { whatsapp, sms, voiceCall }
- *   timeline:event            { id, type, label, time }
- *   emergency:resolved        { status, endedAt }
+ *   notification:update      { contactId?, whatsapp, sms, voiceCall }
+ *   timeline:event           { id, type, label, time }
+ *   emergency:resolved       { status, endedAt }
  */
 export function connectToEmergency(
   token,
-  { onLocationUpdate, onNotificationUpdate, onTimelineEvent, onResolved },
-  start
+  {
+    onLocationUpdate,
+    onNotificationUpdate,
+    onTimelineEvent,
+    onResolved,
+    onConnectionChange,
+  },
+  start,
+  { demo = false } = {},
 ) {
-  if (USE_MOCK) {
-    let lat = start.latitude;
-    let lng = start.longitude;
+  if (demo || USE_MOCK) {
+    onConnectionChange?.("simulated");
 
-    const id = setInterval(() => {
-      lat += 0.0002;
-      lng += 0.00015;
+    let lat = Number(start?.latitude ?? 22.7196);
+    let lng = Number(start?.longitude ?? 75.8577);
+    const contactId = start?.contactId ?? start?.contact?.id ?? 101;
+    let tick = 0;
+
+    const timers = [];
+    const schedule = (ms, fn) => {
+      timers.push(setTimeout(fn, ms));
+    };
+
+    // Simulate multi-channel alert delivery progression
+    schedule(1200, () => {
+      onNotificationUpdate?.({ contactId, whatsapp: "SENT" });
+      onTimelineEvent?.({
+        id: `demo-wa-${Date.now()}`,
+        type: "WHATSAPP_SENT",
+        time: new Date().toISOString(),
+        label: "WhatsApp alert delivered (Simulated)",
+      });
+    });
+
+    schedule(2400, () => {
+      onNotificationUpdate?.({ contactId, sms: "SENT" });
+      onTimelineEvent?.({
+        id: `demo-sms-${Date.now()}`,
+        type: "SMS_SENT",
+        time: new Date().toISOString(),
+        label: "SMS alert delivered (Simulated)",
+      });
+    });
+
+    schedule(3600, () => {
+      onNotificationUpdate?.({ contactId, voiceCall: "SENT" });
+      onTimelineEvent?.({
+        id: `demo-call-${Date.now()}`,
+        type: "CALL_PLACED",
+        time: new Date().toISOString(),
+        label: "Automated voice call placed (Simulated)",
+      });
+    });
+
+    // Simulate realistic urban movement every 3s
+    const intervalId = setInterval(() => {
+      tick += 1;
+      lat = Number((lat + 0.00028 + Math.sin(tick * 0.6) * 0.00005).toFixed(6));
+      lng = Number((lng + 0.00021 + Math.cos(tick * 0.5) * 0.00004).toFixed(6));
+      const nowIso = new Date().toISOString();
+
       onLocationUpdate?.({
         latitude: lat,
         longitude: lng,
-        accuracy: 8 + Math.round(Math.random() * 6),
-        timestamp: new Date().toISOString(),
+        accuracy: 7 + (tick % 6),
+        timestamp: nowIso,
       });
-    }, 4000);
 
-    return () => clearInterval(id);
+      if (tick % 3 === 0) {
+        onTimelineEvent?.({
+          id: `demo-loc-${tick}`,
+          type: "LOCATION_UPDATED",
+          time: nowIso,
+          label: `Live GPS updated (${lat.toFixed(4)}, ${lng.toFixed(4)})`,
+        });
+      }
+    }, 3000);
+
+    return () => {
+      timers.forEach((id) => clearTimeout(id));
+      clearInterval(intervalId);
+    };
   }
+
+  if (!SOCKET_URL) {
+    onConnectionChange?.("offline");
+    return () => {};
+  }
+
+  onConnectionChange?.("connecting");
 
   const socket = io(SOCKET_URL, {
     auth: { guardianToken: token },
@@ -45,6 +115,7 @@ export function connectToEmergency(
   });
 
   socket.on("guardian:joined", (data) => {
+    onConnectionChange?.("live");
     console.log("Guardian socket connected:", data?.emergencyId);
   });
 
@@ -61,12 +132,18 @@ export function connectToEmergency(
   });
 
   socket.on("emergency:resolved", (data) => {
+    onConnectionChange?.("offline");
     onResolved?.(data);
     // A resolved emergency must not keep a Guardian socket alive.
     socket.disconnect();
   });
 
+  socket.on("disconnect", () => {
+    onConnectionChange?.("reconnecting");
+  });
+
   socket.on("connect_error", (error) => {
+    onConnectionChange?.("offline");
     console.warn("Guardian socket error:", error.message);
   });
 

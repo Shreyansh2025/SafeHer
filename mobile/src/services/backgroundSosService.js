@@ -9,6 +9,10 @@ import {
 import { emergencyAPI } from "./api";
 import { createShakeDetector } from "./shakeDetection";
 import { ACTIVE_SOS_STORAGE_KEY, startSOSAlarm, stopSOSAlarm } from "./sosAudioService";
+import {
+  ensureLiveTrackingForEmergency,
+  stopEmergencyLocationTracking,
+} from "./locationService";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -88,9 +92,23 @@ const sendBackgroundSOS = async (triggerType) => {
       ...pendingEvent,
       status: "ACTIVE",
       emergencyId: createdEmergency?.id || response?.data?.id || null,
+      latitude: location.coords.latitude,
+      longitude: location.coords.longitude,
     };
     await AsyncStorage.setItem(ACTIVE_SOS_STORAGE_KEY, JSON.stringify(activeEvent));
     DeviceEventEmitter.emit("safeher:sos-triggered", activeEvent);
+
+    if (activeEvent.emergencyId) {
+      ensureLiveTrackingForEmergency(activeEvent.emergencyId, location.coords).catch(
+        (trackingError) => {
+          console.warn(
+            "⚠️ Background SOS sent, but live tracking setup deferred:",
+            trackingError?.message,
+          );
+        },
+      );
+    }
+
     console.log(`🚨 Background ${triggerType} SOS sent`, response?.data);
     return response?.data;
   } catch (error) {
@@ -222,6 +240,7 @@ const createBackgroundTask = ({ voiceKeyword }) => async () => {
         const savedEvent = await AsyncStorage.getItem(ACTIVE_SOS_STORAGE_KEY);
         if (!savedEvent && backgroundAlarmStarted) {
           backgroundAlarmStarted = false;
+          stopEmergencyLocationTracking();
           await stopSOSAlarm();
         }
       } catch (_) {}

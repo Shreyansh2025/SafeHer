@@ -2,19 +2,24 @@
 #include <ESP8266HTTPClient.h>
 #include <WiFiClientSecure.h>
 
-const char* ssid = "wifi";
-const char* password = "host1313";
+#if defined(__has_include) && __has_include("secrets.h")
+  #include "secrets.h"
+#else
+  #include "secrets.example.h"
+#endif
 
-const char* serverUrl =
-  "https://safeher-ji7r.onrender.com/api/iot/sos";
+const char* ssid = WIFI_SSID;
+const char* password = WIFI_PASSWORD;
+const char* deviceKey = SAFEHER_IOT_DEVICE_KEY;
 
-const char* statusUrl =
-  "https://safeher-ji7r.onrender.com/api/iot/status?userId=1";
+const String serverUrl =
+  String(SAFEHER_BACKEND_BASE_URL) + "/api/iot/sos";
 
-const char* deviceKey = "SafeHer_IOT_2026";
+const String statusUrl =
+  String(SAFEHER_BACKEND_BASE_URL) + "/api/iot/status?userId=" + String(SAFEHER_IOT_USER_ID);
 
-#define SOS_PIN 13       // D7: SOS input from Arduino
-#define STATUS_OUT 12    // D6: status output to Arduino
+#define SOS_PIN 13       // D7: SOS input from Arduino D3 (active-LOW)
+#define STATUS_OUT 12    // D6: status output to Arduino D4 (active-HIGH)
 
 bool ready = false;
 unsigned long lastStatusCheck = 0;
@@ -27,6 +32,8 @@ void setup() {
   digitalWrite(STATUS_OUT, LOW);
 
   WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+  WiFi.persistent(false);
   WiFi.begin(ssid, password);
 
   Serial.print("Connecting");
@@ -44,7 +51,7 @@ void checkStatus() {
   if (WiFi.status() != WL_CONNECTED) return;
 
   WiFiClientSecure client;
-  client.setInsecure();  // Testing only
+  client.setInsecure();  // Prototype only — configure CA cert / fingerprint for production
   HTTPClient https;
 
   if (!https.begin(client, statusUrl)) return;
@@ -70,8 +77,13 @@ void checkStatus() {
 }
 
 void sendSOS() {
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.println("WiFi disconnected; cannot send SOS");
+    return;
+  }
+
   WiFiClientSecure client;
-  client.setInsecure();  // Testing only
+  client.setInsecure();  // Prototype only — configure CA cert / fingerprint for production
   HTTPClient https;
 
   if (!https.begin(client, serverUrl)) {
@@ -83,10 +95,10 @@ void sendSOS() {
   https.addHeader("x-device-key", deviceKey);
 
   String body =
-    "{\"userId\":1,"
-    "\"latitude\":22.7196,"
-    "\"longitude\":75.8577,"
-    "\"address\":\"IoT device location\"}";
+    String("{\"userId\":") + String(SAFEHER_IOT_USER_ID) +
+    ",\"latitude\":" + String(SAFEHER_DEFAULT_LATITUDE) +
+    ",\"longitude\":" + String(SAFEHER_DEFAULT_LONGITUDE) +
+    ",\"address\":\"" + String(SAFEHER_DEFAULT_ADDRESS) + "\"}";
 
   int code = https.POST(body);
 
@@ -113,7 +125,7 @@ void loop() {
 
   if (signal == LOW) {
     Serial.println("SOS RECEIVED!");
-    
+
     sendSOS();
 
     while (digitalRead(SOS_PIN) == LOW) {
@@ -130,4 +142,3 @@ void loop() {
 
   delay(20);
 }
-

@@ -12,13 +12,16 @@
 !**/.env.example
 
 # Documentation / notes / guides / team files
-# Ignores ALL Markdown files at any depth.
+# Ignores local scratch/generated Markdown files while keeping tracked docs.
 *.md
 !README.md
+!PROJECT_CONTEXT.md
 
 # Expo / React Native generated files
 **/.expo/
 **/dist/
+**/dist-ssr/
+**/build/
 **/web-build/
 **/expo-env.d.ts
 
@@ -30,7 +33,12 @@
 *.p8
 *.p12
 *.key
+*.pem
+*.crt
+*.cert
 *.mobileprovision
+NodeMCU/secrets.h
+**/secrets.h
 
 # Metro / React Native generated files
 **/.metro-health-check*
@@ -94,3 +102,7 @@ Thumbs.db
 
 # Deployment tooling
 .vercel/
+
+# Local demo video recordings (keep large media out of Git)
+*.mp4
+*.mov

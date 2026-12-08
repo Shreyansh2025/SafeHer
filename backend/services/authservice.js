@@ -1,9 +1,11 @@
+require("dotenv").config();
+
 const bcrypt = require("bcrypt");
 const jwt = require("jsonwebtoken");
 const User = require("../models/User");
 const { Op } = require("sequelize");
 const { OAuth2Client } = require("google-auth-library");
-const googleClient = new OAuth2Client(process.env.GOOGLE_WEB_CLIENT_ID);
+const { generateUserQR } = require("./qrService");
 
 const {
   normalizeEmail,
@@ -13,7 +15,7 @@ const {
   validateLogin,
 } = require("../utils/authValidation");
 
-require("dotenv").config();
+const googleClient = new OAuth2Client(process.env.GOOGLE_WEB_CLIENT_ID);
 
 const authError = (message, statusCode) => {
   const error = new Error(message);
@@ -191,8 +193,11 @@ const loginService = async (email, password) => {
     );
   }
   if (!user.password) {
-    throw new Error("This account uses Google login. Please continue with Google.");
-}
+    throw authError(
+      "This account uses Google login. Please continue with Google.",
+      401
+    );
+  }
   const isPasswordValid = await bcrypt.compare(
     password,
     user.password
@@ -235,45 +240,65 @@ const loginService = async (email, password) => {
 };
 
 const googleLoginService = async (idToken) => {
-    const ticket = await googleClient.verifyIdToken({
-        idToken,
-        audience: process.env.GOOGLE_WEB_CLIENT_ID,
+  if (!process.env.GOOGLE_WEB_CLIENT_ID || !process.env.JWT_SECRET) {
+    throw authError("Google authentication is not configured on the server", 500);
+  }
+
+  const ticket = await googleClient.verifyIdToken({
+    idToken,
+    audience: process.env.GOOGLE_WEB_CLIENT_ID,
+  });
+  const payload = ticket.getPayload();
+
+  if (!payload?.email || !payload.email_verified) {
+    throw authError("Google email not verified", 401);
+  }
+
+  const normalizedEmail = normalizeEmail(payload.email);
+  const adminEmail = normalizeEmail(process.env.ADMIN_EMAIL || "");
+
+  if (adminEmail && normalizedEmail === adminEmail) {
+    throw authError("Admin account must use the admin login", 403);
+  }
+
+  let user = await User.findOne({ where: { email: normalizedEmail } });
+
+  if (user && user.role === "ADMIN") {
+    throw authError("Admin account must use the admin login", 403);
+  }
+
+  if (!user) {
+    user = await User.create({
+      name: payload.name || normalizedEmail.split("@")[0],
+      email: normalizedEmail,
+      phone: null,
+      password: null,
+      role: "USER",
     });
-    const payload = ticket.getPayload();
 
-    if (!payload?.email || !payload.email_verified) {
-        throw new Error("Google email not verified");
+    try {
+      await generateUserQR(user);
+    } catch (qrError) {
+      console.warn("Google signup QR pre-generation failed:", qrError.message);
     }
+  }
 
-    let user = await User.findOne({ where: { email: payload.email } });
+  const token = jwt.sign(
+    { id: user.id, email: user.email, role: user.role },
+    process.env.JWT_SECRET,
+    { expiresIn: "1h" }
+  );
 
-    if (!user) {
-        user = await User.create({
-            name: payload.name || payload.email.split("@")[0],
-            email: payload.email,
-            phone: null,
-            password: null,
-            role: "USER",
-        });
-        await generateUserQR(user);
-    }
-
-    const token = jwt.sign(
-        { id: user.id, email: user.email, role: user.role },
-        process.env.JWT_SECRET,
-        { expiresIn: "1h" }
-    );
-
-    return {
-        user: {
-            id: user.id,
-            name: user.name,
-            phone: user.phone,
-            email: user.email,
-            role: user.role,
-        },
-        token,
-    };
+  return {
+    user: {
+      id: user.id,
+      name: user.name,
+      phone: user.phone,
+      email: user.email,
+      role: user.role,
+    },
+    token,
+  };
 };
 
 module.exports = {

@@ -2,6 +2,29 @@ const twilio = require('twilio');
 
 let twilioClient = null;
 
+const PROVIDER_TIMEOUT_MS = Number(process.env.ALERT_PROVIDER_TIMEOUT_MS) || 12000;
+const TWILIO_TRIAL_ERROR_CODES = new Set([21608, 21219, 21408, 63015, 63016]);
+
+const withTimeout = (promise, ms, label) => {
+    let timer;
+    const timeoutPromise = new Promise((_, reject) => {
+        timer = setTimeout(() => {
+            const err = new Error(`${label} timed out after ${ms}ms`);
+            err.code = 'PROVIDER_TIMEOUT';
+            reject(err);
+        }, ms);
+    });
+
+    return Promise.race([promise, timeoutPromise]).finally(() => clearTimeout(timer));
+};
+
+const isTwilioTrialError = (error) => {
+    const code = Number(error?.code);
+    if (TWILIO_TRIAL_ERROR_CODES.has(code)) return true;
+    const msg = String(error?.message || '').toLowerCase();
+    return msg.includes('trial') || msg.includes('unverified') || msg.includes('sandbox');
+};
+
 
 /* =========================================================
    INITIALIZE TWILIO
@@ -12,62 +35,37 @@ const initializeTwilio = () => {
     const accountSid = process.env.TWILIO_ACCOUNT_SID;
     const authToken = process.env.TWILIO_AUTH_TOKEN;
     const phoneNumber = process.env.TWILIO_PHONE_NUMBER;
+    const voiceNumber = process.env.TWILIO_VOICE_NUMBER;
     const contentSid = process.env.TWILIO_CONTENT_SID;
 
-    if (!accountSid || !authToken || !phoneNumber || !contentSid) {
-        console.warn('⚠️ Twilio configuration incomplete');
+    if (!accountSid || !authToken) {
+        console.warn('⚠️ Twilio credentials missing — WhatsApp and Voice calls disabled');
 
-        if (!accountSid) {
-            console.warn('   Missing TWILIO_ACCOUNT_SID');
-        }
-
-        if (!authToken) {
-            console.warn('   Missing TWILIO_AUTH_TOKEN');
-        }
-
-        if (!phoneNumber) {
-            console.warn('   Missing TWILIO_PHONE_NUMBER');
-        }
-
-        if (!contentSid) {
-            console.warn('   Missing TWILIO_CONTENT_SID');
-        }
+        if (!accountSid) console.warn('   Missing TWILIO_ACCOUNT_SID');
+        if (!authToken) console.warn('   Missing TWILIO_AUTH_TOKEN');
 
         twilioClient = null;
         return null;
     }
 
+    if (!phoneNumber) console.warn('⚠️ Missing TWILIO_PHONE_NUMBER (WhatsApp disabled)');
+    if (!contentSid) console.warn('⚠️ Missing TWILIO_CONTENT_SID (WhatsApp template disabled)');
+    if (!voiceNumber && !phoneNumber) {
+        console.warn('⚠️ Missing TWILIO_VOICE_NUMBER (Voice calls disabled)');
+    }
+
     try {
-        twilioClient = twilio(
-            accountSid,
-            authToken
-        );
+        twilioClient = twilio(accountSid, authToken);
 
-        console.log(
-            '✅ Twilio initialized successfully'
-        );
-
-        console.log(
-            '📱 Twilio Number:',
-            phoneNumber
-        );
-
-        console.log(
-            '📝 Twilio Content SID:',
-            contentSid
-        );
+        console.log('✅ Twilio initialized successfully');
+        if (phoneNumber) console.log('📱 Twilio Number:', phoneNumber);
+        if (voiceNumber) console.log('📞 Twilio Voice Number:', voiceNumber);
+        if (contentSid) console.log('📝 Twilio Content SID:', contentSid);
 
         return twilioClient;
-
     } catch (error) {
-
-        console.error(
-            '❌ Twilio initialization failed:',
-            error.message
-        );
-
+        console.error('❌ Twilio initialization failed:', error.message);
         twilioClient = null;
-
         return null;
     }
 };
@@ -216,19 +214,16 @@ const sendWhatsApp = async (
             });
 
 
-        const result =
-            await twilioClient.messages.create({
-
+        const result = await withTimeout(
+            twilioClient.messages.create({
                 contentSid,
-
                 contentVariables,
-
-                from:
-                    `whatsapp:${twilioPhoneNumber}`,
-
-                to:
-                    `whatsapp:${formattedPhone}`
-            });
+                from: `whatsapp:${twilioPhoneNumber}`,
+                to: `whatsapp:${formattedPhone}`
+            }),
+            PROVIDER_TIMEOUT_MS,
+            'Twilio WhatsApp'
+        );
 
 
         console.log(
@@ -301,22 +296,19 @@ const sendWhatsApp = async (
         }
 
 
+        const trialRestricted = isTwilioTrialError(error);
+
         return {
-
             success: false,
-
             provider: 'twilio',
-
             channel: 'whatsapp',
-
-            reason: error.message,
-
+            trialRestricted,
+            reason: trialRestricted
+                ? `Twilio trial/sandbox restriction: ${error.message}`
+                : error.message,
             code: error.code,
-
             status: error.status,
-
             moreInfo: error.moreInfo
-
         };
     }
 };
@@ -354,17 +346,20 @@ const makeVoiceCall = async (to, userName) => {
 
     try {
 
-        const formattedPhone =
-            formatPhoneNumber(to);
+        const formattedPhone = formatPhoneNumber(to);
+        const twimlUrl =
+            (process.env.TWILIO_TWIML_BIN_URL || '').trim() ||
+            'https://webhooks.twilio.com/v1/Voice/Template/voice_text_to_speech';
 
-        const call =
-            await twilioClient.calls.create({
+        const call = await withTimeout(
+            twilioClient.calls.create({
                 to: formattedPhone,
-
                 from: fromNumber,
-
-                url: 'https://webhooks.twilio.com/v1/Voice/Template/voice_text_to_speech'
-            });
+                url: twimlUrl
+            }),
+            PROVIDER_TIMEOUT_MS,
+            'Twilio Voice'
+        );
 
         console.log(
             '✅ Twilio call started successfully!'
@@ -420,11 +415,16 @@ const makeVoiceCall = async (to, userName) => {
             );
         }
 
+        const trialRestricted = isTwilioTrialError(error);
+
         return {
             success: false,
             provider: 'twilio',
             channel: 'voice',
-            reason: error.message,
+            trialRestricted,
+            reason: trialRestricted
+                ? `Twilio trial restriction (unverified recipient): ${error.message}`
+                : error.message,
             code: error.code,
             status: error.status,
             moreInfo: error.moreInfo

@@ -30,7 +30,11 @@ import { COLORS, SPACING, RADIUS, SHADOW, FONTS, IMAGES } from "../utils/constan
 import { useAuth } from "../context/AuthContext";
 
 import { emergencyAPI } from "../services/api";
-import { startEmergencyLocationTracking } from "../services/locationService";
+import {
+  ensureLiveTrackingForEmergency,
+  startEmergencyLocationTracking,
+  stopEmergencyLocationTracking,
+} from "../services/locationService";
 import { connectSocket, joinEmergency, sendLocation } from "../services/socket";
 
 import { Accelerometer } from "expo-sensors";
@@ -87,10 +91,13 @@ export default function DashboardScreen({ navigation }) {
   const [loading, setLoading] = useState(false);
   const [sosActive, setSosActive] = useState(false);
   const [sosFeedback, setSosFeedback] = useState("");
+  const [demoMode, setDemoMode] = useState(false);
+  const demoModeRef = useRef(false);
 
   const sosRunningRef = useRef(false);
   const sosActiveRef = useRef(false);
 
+  const [voiceEnabled, setVoiceEnabled] = useState(false);
   const [voiceListening, setVoiceListening] = useState(false);
   const [voiceKeyword, setVoiceKeyword] = useState("SafeHer SOS");
 
@@ -158,46 +165,86 @@ export default function DashboardScreen({ navigation }) {
     }
   };
 
+  useEffect(() => {
+    demoModeRef.current = demoMode;
+  }, [demoMode]);
+
+  const toggleDemoMode = () => {
+    if (sosActiveRef.current || loading) return;
+    setDemoMode((prev) => {
+      const next = !prev;
+      demoModeRef.current = next;
+      setSosFeedback(
+        next
+          ? "Demo Simulation Mode enabled. Tapping SOS will run a safe end-to-end simulation (no real SMS/WhatsApp/Calls)."
+          : "Returned to Live SOS Mode.",
+      );
+      return next;
+    });
+  };
+
   const triggerSOS = async (triggerType = "SOS_BUTTON") => {
     if (sosRunningRef.current || sosActiveRef.current) {
       setSosFeedback("An SOS is already active or being sent.");
       return;
     }
 
+    const isSimulated = demoModeRef.current === true;
     sosRunningRef.current = true;
     sosActiveRef.current = true;
     setSosActive(true);
     setLoading(true);
-    setSosFeedback(`${triggerType === "SHAKE" ? "Shake" : triggerType === "VOICE" ? "Voice phrase" : "SOS button"} detected. Sending alert…`);
+    setSosFeedback(
+      isSimulated
+        ? "Demo Mode: starting simulated SOS alert…"
+        : `${triggerType === "SHAKE" ? "Shake" : triggerType === "VOICE" ? "Voice phrase" : "SOS button"} detected. Sending alert…`,
+    );
 
     const sosEvent = {
       status: "PENDING",
       triggerType,
+      simulated: isSimulated,
       timestamp: Date.now(),
     };
 
     try {
       await AsyncStorage.setItem(ACTIVE_SOS_STORAGE_KEY, JSON.stringify(sosEvent));
-      void startSOSAlarm();
+      if (!isSimulated) {
+        void startSOSAlarm();
+      }
 
+      let coords = null;
       const currentPermission = await Location.getForegroundPermissionsAsync();
       const permission = currentPermission.status === "granted"
         ? currentPermission
         : await Location.requestForegroundPermissionsAsync();
 
-      if (permission.status !== "granted") {
+      if (permission.status === "granted") {
+        try {
+          const location = await Location.getCurrentPositionAsync({
+            accuracy: Location.Accuracy.High,
+          });
+          coords = location.coords;
+        } catch (locErr) {
+          if (!isSimulated) throw locErr;
+        }
+      } else if (!isSimulated) {
         throw new Error("Location permission is required to send an SOS.");
       }
 
-      const location = await Location.getCurrentPositionAsync({
-        accuracy: Location.Accuracy.High,
-      });
+      if (!coords) {
+        // Fallback coordinates strictly inside Demo/Simulation Mode (e.g. emulator without GPS)
+        coords = { latitude: 22.7196, longitude: 75.8577 };
+      }
 
       const response = await emergencyAPI.trigger({
-        latitude: location.coords.latitude,
-        longitude: location.coords.longitude,
-        message: "Emergency! I need help.",
+        latitude: coords.latitude,
+        longitude: coords.longitude,
+        message: isSimulated
+          ? "Demo SOS simulation alert."
+          : "Emergency! I need help.",
         triggerType,
+        ...(isSimulated ? { simulate: true } : {}),
       });
 
       const emergencyWrapper = response?.data?.emergency;
@@ -219,10 +266,12 @@ export default function DashboardScreen({ navigation }) {
           await joinEmergency(emergencyId);
           sendLocation({
             emergencyId,
-            latitude: location.coords.latitude,
-            longitude: location.coords.longitude,
+            latitude: coords.latitude,
+            longitude: coords.longitude,
           });
-          await startEmergencyLocationTracking(emergencyId);
+          if (!isSimulated) {
+            await startEmergencyLocationTracking(emergencyId);
+          }
         } catch (trackingError) {
           // SOS is already recorded; a socket/tracking problem must not undo SOS state.
           console.error("SOS sent, but live tracking setup failed:", trackingError?.message);
@@ -234,7 +283,14 @@ export default function DashboardScreen({ navigation }) {
       const failed = Number(result.contactsFailed ?? 0);
       const total = Number(result.notifications ?? 0);
       let message = "SOS is active.";
-      if (total === 0) message = "SOS is active, but no emergency contacts are configured.";
+      if (result.simulated || isSimulated) {
+        const linkCount = Array.isArray(result.guardianLinks) ? result.guardianLinks.length : 0;
+        message = linkCount > 0
+          ? `Demo Simulation active (${linkCount} Guardian link ready). Simulated alerts & live GPS are streaming.`
+          : "Demo Simulation active. Simulated GPS progression is streaming (add a contact to generate a Guardian link).";
+      } else if (result.dispatchStatus === "DISPATCHING") {
+        message = `SOS is active. Notifying ${total} emergency contact(s) in the background.`;
+      } else if (total === 0) message = "SOS is active, but no emergency contacts are configured.";
       else if (notified === 0 && failed > 0) message = "SOS is active, but contact notifications failed. Check your network/provider settings.";
       else if (notified > 0 && failed > 0) message = `SOS is active. ${notified} contact(s) notified; ${failed} failed.`;
       else if (notified > 0) message = `SOS is active. ${notified} contact(s) notified.`;
@@ -306,6 +362,7 @@ export default function DashboardScreen({ navigation }) {
 
   const stopVoiceRecognition = () => {
     voiceEnabledRef.current = false;
+    setVoiceEnabled(false);
     setVoiceListening(false);
 
     if (voiceRestartTimerRef.current) {
@@ -349,10 +406,12 @@ export default function DashboardScreen({ navigation }) {
       }
 
       voiceEnabledRef.current = true;
+      setVoiceEnabled(true);
       setVoiceListening(true);
       startVoiceRecognition();
     } catch (error) {
       voiceEnabledRef.current = false;
+      setVoiceEnabled(false);
       setVoiceListening(false);
       console.log("Voice SOS initialization error:", error?.message);
       setSosFeedback(error?.message || "Unable to start Voice SOS.");
@@ -480,16 +539,28 @@ export default function DashboardScreen({ navigation }) {
           sosActiveRef.current = true;
           setSosActive(true);
           setSosFeedback("An emergency is active. Your SOS button is locked to prevent duplicate alerts.");
+          let wasSimulated = false;
+          try {
+            const existingRaw = await AsyncStorage.getItem(ACTIVE_SOS_STORAGE_KEY);
+            wasSimulated = Boolean(existingRaw && JSON.parse(existingRaw)?.simulated);
+          } catch (_) {}
           await AsyncStorage.setItem(ACTIVE_SOS_STORAGE_KEY, JSON.stringify({
             status: "ACTIVE",
             triggerType: active.triggerType || "SOS_BUTTON",
+            simulated: wasSimulated,
             timestamp: active.startedAt ? new Date(active.startedAt).getTime() : Date.now(),
             emergencyId: active.id,
           }));
+          if (!wasSimulated) {
+            ensureLiveTrackingForEmergency(active.id).catch((err) => {
+              console.log("Could not resume live tracking:", err?.message);
+            });
+          }
         } else {
           sosActiveRef.current = false;
           setSosActive(false);
-          setSosFeedback((previous) => previous.startsWith("SOS is active") || previous.startsWith("SOS active") || previous.startsWith("An emergency is active") ? "" : previous);
+          setSosFeedback((previous) => previous.startsWith("SOS is active") || previous.startsWith("SOS active") || previous.startsWith("An emergency is active") || previous.startsWith("Demo Simulation active") ? "" : previous);
+          stopEmergencyLocationTracking();
           await AsyncStorage.removeItem(ACTIVE_SOS_STORAGE_KEY);
           await stopSOSAlarm();
         }
@@ -520,6 +591,15 @@ export default function DashboardScreen({ navigation }) {
       };
       await AsyncStorage.setItem(ACTIVE_SOS_STORAGE_KEY, JSON.stringify(record)).catch(() => {});
       void startSOSAlarm();
+      if (!pending && event.emergencyId) {
+        const coords =
+          event.latitude != null && event.longitude != null
+            ? { latitude: event.latitude, longitude: event.longitude }
+            : null;
+        ensureLiveTrackingForEmergency(event.emergencyId, coords).catch((err) => {
+          console.log("Live tracking handoff deferred:", err?.message);
+        });
+      }
     });
 
     const failedSubscription = DeviceEventEmitter.addListener("safeher:sos-failed", (event = {}) => {
@@ -528,6 +608,7 @@ export default function DashboardScreen({ navigation }) {
       setSosActive(false);
       setLoading(false);
       setSosFeedback(event.message || "Background SOS could not be sent.");
+      stopEmergencyLocationTracking();
       void stopSOSAlarm();
     });
 
@@ -537,6 +618,7 @@ export default function DashboardScreen({ navigation }) {
       setSosActive(false);
       setLoading(false);
       setSosFeedback("Emergency marked as resolved.");
+      stopEmergencyLocationTracking();
       void AsyncStorage.removeItem(ACTIVE_SOS_STORAGE_KEY);
       void stopSOSAlarm();
     });
@@ -742,13 +824,24 @@ export default function DashboardScreen({ navigation }) {
       {/* SOS Button Container */}
 
       <View style={styles.sosContainer}>
-        <Text style={styles.sosLabel}>Emergency Button</Text>
+        <Text style={styles.sosLabel}>
+          {demoMode ? "Emergency Button (Demo Sandbox)" : "Emergency Button"}
+        </Text>
+
+        {demoMode ? (
+          <View style={styles.demoModePill}>
+            <Text style={styles.demoModePillText}>
+              SIMULATION MODE · No real SMS, WhatsApp, or calls
+            </Text>
+          </View>
+        ) : null}
 
         <View style={styles.sosWrap}>
         <PulseRing active={!loading && !sosActive} />
         <TouchableOpacity
           style={[
             styles.sosButton,
+            demoMode && !sosActive && styles.sosButtonDemo,
             (loading || sosActive) && styles.sosButtonDisabled,
             sosActive && styles.sosButtonActive,
           ]}
@@ -759,12 +852,20 @@ export default function DashboardScreen({ navigation }) {
           {loading ? (
             <>
               <ActivityIndicator size="large" color="#fff" />
-              <Text style={styles.sosSubtext}>Sending SOS…</Text>
+              <Text style={styles.sosSubtext}>
+                {demoMode ? "Starting Demo…" : "Sending SOS…"}
+              </Text>
             </>
           ) : (
             <>
-              <Text style={styles.sosText}>{"SOS"}</Text>
-              <Text style={styles.sosSubtext}>{sosActive ? "SOS ACTIVE" : "Tap to Alert"}</Text>
+              <Text style={styles.sosText}>{demoMode ? "DEMO" : "SOS"}</Text>
+              <Text style={styles.sosSubtext}>
+                {sosActive
+                  ? "SOS ACTIVE"
+                  : demoMode
+                    ? "Tap to Simulate"
+                    : "Tap to Alert"}
+              </Text>
             </>
           )}
         </TouchableOpacity>
@@ -822,12 +923,12 @@ export default function DashboardScreen({ navigation }) {
         <TouchableOpacity
           style={[
             styles.voiceButton,
-            voiceEnabledRef.current && styles.voiceButtonActive,
+            voiceEnabled && styles.voiceButtonActive,
           ]}
           onPress={toggleVoiceSOS}
         >
           <Text style={styles.voiceButtonText}>
-            {voiceEnabledRef.current ? "Disable Voice SOS" : "Enable Voice SOS"}
+            {voiceEnabled ? "Disable Voice SOS" : "Enable Voice SOS"}
           </Text>
         </TouchableOpacity>
 
@@ -856,6 +957,35 @@ export default function DashboardScreen({ navigation }) {
         <Text style={styles.voiceHint}>
           Say "{voiceKeyword}" to trigger SOS
         </Text>
+      </View>
+
+      {/* Guarded Demo / Simulation Mode Sandbox */}
+      <View style={styles.demoCard}>
+        <View style={styles.demoCardHeader}>
+          <Text style={styles.demoCardTitle}>Demo / Simulation Mode</Text>
+          <View style={[styles.demoStatusBadge, demoMode && styles.demoStatusBadgeOn]}>
+            <Text style={[styles.demoStatusText, demoMode && styles.demoStatusTextOn]}>
+              {demoMode ? "ON" : "OFF"}
+            </Text>
+          </View>
+        </View>
+        <Text style={styles.demoCardDesc}>
+          Test the full SOS flow, live map movement, and Guardian updates safely without triggering paid Twilio/Vonage alerts.
+        </Text>
+        <TouchableOpacity
+          style={[
+            styles.demoToggleBtn,
+            demoMode && styles.demoToggleBtnOn,
+            (sosActive || loading) && styles.demoToggleBtnDisabled,
+          ]}
+          onPress={toggleDemoMode}
+          disabled={sosActive || loading}
+          activeOpacity={0.75}
+        >
+          <Text style={[styles.demoToggleText, demoMode && styles.demoToggleTextOn]}>
+            {demoMode ? "Exit Simulation Mode" : "Enable Safe Demo Mode"}
+          </Text>
+        </TouchableOpacity>
       </View>
 
       {/* Quick Actions */}
@@ -1431,5 +1561,108 @@ const styles = StyleSheet.create({
     fontFamily: FONTS.body,
     color: COLORS.textSecondary,
     textAlign: "center",
+  },
+
+  demoModePill: {
+    backgroundColor: "#FEF3C7",
+    borderColor: "#F59E0B",
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingHorizontal: 14,
+    paddingVertical: 5,
+    marginBottom: SPACING.sm,
+  },
+
+  demoModePillText: {
+    color: "#92400E",
+    fontSize: 12,
+    fontFamily: FONTS.bodyBold,
+  },
+
+  sosButtonDemo: {
+    backgroundColor: "#D97706",
+    borderColor: "#FDE68A",
+  },
+
+  demoCard: {
+    marginHorizontal: SPACING.lg,
+    marginBottom: SPACING.lg,
+    padding: SPACING.lg,
+    backgroundColor: "#FFFBEB",
+    borderRadius: RADIUS.lg,
+    borderWidth: 1,
+    borderColor: "#FCD34D",
+    ...SHADOW.card,
+  },
+
+  demoCardHeader: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginBottom: SPACING.xs,
+  },
+
+  demoCardTitle: {
+    fontSize: 16,
+    fontFamily: FONTS.heading,
+    color: "#78350F",
+  },
+
+  demoStatusBadge: {
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+    borderRadius: 999,
+    backgroundColor: "#E5E7EB",
+  },
+
+  demoStatusBadgeOn: {
+    backgroundColor: "#B45309",
+  },
+
+  demoStatusText: {
+    fontSize: 11,
+    fontFamily: FONTS.bodyBold,
+    color: "#4B5563",
+  },
+
+  demoStatusTextOn: {
+    color: "#FFFFFF",
+  },
+
+  demoCardDesc: {
+    fontSize: 13,
+    fontFamily: FONTS.body,
+    color: "#92400E",
+    lineHeight: 19,
+    marginBottom: SPACING.md,
+  },
+
+  demoToggleBtn: {
+    minHeight: 44,
+    borderRadius: RADIUS.md,
+    borderWidth: 1.5,
+    borderColor: "#D97706",
+    backgroundColor: "#FFFFFF",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+
+  demoToggleBtnOn: {
+    backgroundColor: "#B45309",
+    borderColor: "#B45309",
+  },
+
+  demoToggleBtnDisabled: {
+    opacity: 0.5,
+  },
+
+  demoToggleText: {
+    fontSize: 14,
+    fontFamily: FONTS.bodyBold,
+    color: "#B45309",
+  },
+
+  demoToggleTextOn: {
+    color: "#FFFFFF",
   },
 });

@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { DeviceEventEmitter } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { ACTIVE_SOS_STORAGE_KEY, stopSOSAlarm } from '../services/sosAudioService';
+import { stopEmergencyLocationTracking } from '../services/locationService';
 import {
   View,
   Text,
@@ -15,13 +16,15 @@ import {
 import { COLORS, SPACING, RADIUS, SHADOW, FONTS, IMAGES } from '../utils/constants';
 import { emergencyAPI } from '../services/api';
 
-export default function HistoryScreen() {
+export default function HistoryScreen({ navigation }) {
   const [history, setHistory] = useState([]);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
     fetchHistory();
-  }, []);
+    const unsubscribe = navigation?.addListener?.('focus', fetchHistory);
+    return () => unsubscribe?.();
+  }, [navigation]);
 
   const fetchHistory = async () => {
     try {
@@ -73,6 +76,7 @@ export default function HistoryScreen() {
           onPress: async () => {
             try {
               await emergencyAPI.resolve(item.id);
+              stopEmergencyLocationTracking();
               await AsyncStorage.removeItem(ACTIVE_SOS_STORAGE_KEY).catch(() => {});
               DeviceEventEmitter.emit('safeher:sos-resolved');
               await stopSOSAlarm();
@@ -140,7 +144,7 @@ export default function HistoryScreen() {
         </Text>
       </View>
 
-      {item.status !== 'RESOLVED' && (
+      {item.status === 'ACTIVE' && (
         <TouchableOpacity
           style={styles.resolveButton}
           onPress={() => handleResolve(item)}

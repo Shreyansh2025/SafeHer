@@ -1,0 +1,40 @@
+# Dependencies
+node_modules/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.crt
+*.cert
+
+# Build, coverage & runtime artifacts
+build/
+dist/
+coverage/
+coverage-report/
+logs/
+tmp/
+temp/
+*.log
+npm-debug.*
+yarn-debug.*
+yarn-error.*
+pnpm-debug.*
+
+# OS & IDE files
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo
+*.bak
+
+# Local agent / tooling metadata
+.agents/
+.claude/
+skills-lock.json

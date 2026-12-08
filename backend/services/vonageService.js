@@ -3,6 +3,32 @@ const { Vonage } = require("@vonage/server-sdk");
 let vonageClient = null;
 let vonageVoiceClient = null;
 
+const PROVIDER_TIMEOUT_MS = Number(process.env.ALERT_PROVIDER_TIMEOUT_MS) || 12000;
+
+const withTimeout = (promise, ms, label) => {
+  let timer;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const err = new Error(`${label} timed out after ${ms}ms`);
+      err.code = "PROVIDER_TIMEOUT";
+      reject(err);
+    }, ms);
+  });
+
+  return Promise.race([promise, timeoutPromise]).finally(() => clearTimeout(timer));
+};
+
+const isVonageTrialError = (status, reason) => {
+  if (String(status || "") === "29") return true;
+  const text = String(reason || "").toLowerCase();
+  return (
+    text.includes("white-listed") ||
+    text.includes("whitelisted") ||
+    text.includes("demo account") ||
+    text.includes("trial")
+  );
+};
+
 /* =========================================================
    INITIALIZE VONAGE
    Used for SMS + Voice
@@ -168,13 +194,15 @@ const sendSMS = async (to, message) => {
 
     console.log("   To:", formattedPhone);
 
-    const response = await vonageClient.sms.send({
-      to: destination,
-
-      from: vonageFrom,
-
-      text: String(message),
-    });
+    const response = await withTimeout(
+      vonageClient.sms.send({
+        to: destination,
+        from: vonageFrom,
+        text: String(message),
+      }),
+      PROVIDER_TIMEOUT_MS,
+      "Vonage SMS",
+    );
 
     console.log("📨 Raw Vonage response:", JSON.stringify(response, null, 2));
 
@@ -232,20 +260,22 @@ const sendSMS = async (to, message) => {
         "Unknown Vonage error",
     );
 
+    const rejectReason =
+      result["error-text"] ||
+      result.errorText ||
+      result.message ||
+      "Vonage rejected SMS";
+    const trialRestricted = isVonageTrialError(result.status, rejectReason);
+
     return {
       success: false,
-
       provider: "vonage",
-
       channel: "sms",
-
+      trialRestricted,
       status: result.status,
-
-      reason:
-        result["error-text"] ||
-        result.errorText ||
-        result.message ||
-        "Vonage rejected SMS",
+      reason: trialRestricted
+        ? `Vonage trial restriction: ${rejectReason}`
+        : rejectReason,
     };
   } catch (error) {
     console.error("\n❌ Vonage SMS sending failed");
@@ -281,20 +311,25 @@ const sendSMS = async (to, message) => {
       console.error("   Full message:", JSON.stringify(failedMessage, null, 2));
     }
 
+    const errorReason =
+      failedMessage?.["error-text"] ||
+      failedMessage?.errorText ||
+      failedMessage?.message ||
+      error.message;
+    const trialRestricted = isVonageTrialError(
+      failedMessage?.status,
+      errorReason,
+    );
+
     return {
       success: false,
-
       provider: "vonage",
-
       channel: "sms",
-
+      trialRestricted,
       status: failedMessage?.status,
-
-      reason:
-        failedMessage?.["error-text"] ||
-        failedMessage?.errorText ||
-        failedMessage?.message ||
-        error.message,
+      reason: trialRestricted
+        ? `Vonage trial restriction: ${errorReason}`
+        : errorReason,
     };
   }
 };

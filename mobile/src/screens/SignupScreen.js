@@ -21,11 +21,11 @@ import {
   SHADOW,
   FONTS,
   IMAGES,
+  GOOGLE_WEB_CLIENT_ID,
 } from '../utils/constants';
 
-import { GoogleSignin } from '@react-native-google-signin/google-signin';
-import { authAPI } from '../services/api';   // pehle se hoga to dobara mat likho
-import { useAuth } from '../context/AuthContext';   // pehle se hoga to dobara mat likho
+import { authAPI } from '../services/api';
+import { useAuth } from '../context/AuthContext';
 
 import {
   normalizeName,
@@ -34,9 +34,19 @@ import {
   validateRegistration,
 } from '../utils/validation';
 
-GoogleSignin.configure({
-  webClientId: '355962870886-kn9ln5f9vkc88mp9j6pgcsvncovm34fv.apps.googleusercontent.com',
-});
+let googleSigninConfigured = false;
+const getGoogleSignin = () => {
+  try {
+    const { GoogleSignin } = require('@react-native-google-signin/google-signin');
+    if (!googleSigninConfigured && GOOGLE_WEB_CLIENT_ID) {
+      GoogleSignin.configure({ webClientId: GOOGLE_WEB_CLIENT_ID });
+      googleSigninConfigured = true;
+    }
+    return GoogleSignin;
+  } catch (error) {
+    return null;
+  }
+};
 
 export default function SignupScreen({ navigation }) {
   const [name, setName] = useState('');
@@ -51,13 +61,29 @@ export default function SignupScreen({ navigation }) {
 
   const { login } = useAuth();
 
-const handleGoogleSignup = async () => {
-  try {
-    setLoading(true);
-    await GoogleSignin.hasPlayServices();
-    const res = await GoogleSignin.signIn();
-    const idToken = res?.data?.idToken ?? res?.idToken;
-    if (!idToken) {
+  const handleGoogleSignup = async () => {
+    const GoogleSignin = getGoogleSignin();
+    if (!GoogleSignin) {
+      Alert.alert(
+        'Unavailable in Expo Go',
+        'Google Sign-In requires a native SafeHer development build.',
+      );
+      return;
+    }
+    if (!GOOGLE_WEB_CLIENT_ID) {
+      Alert.alert(
+        'Google Sign-In Not Configured',
+        'Set EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID in mobile/.env before signing up with Google.',
+      );
+      return;
+    }
+
+    try {
+      setLoading(true);
+      await GoogleSignin.hasPlayServices();
+      const res = await GoogleSignin.signIn();
+      const idToken = res?.data?.idToken ?? res?.idToken;
+      if (!idToken) {
       Alert.alert('Cancelled', 'Google sign-in was cancelled');
       return;
     }

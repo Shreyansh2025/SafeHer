@@ -252,59 +252,76 @@ io.on("connection", (socket) => {
     }
   });
   socket.on("sendLocation", async (data) => {
-    const { emergencyId, latitude, longitude, accuracy } = data || {};
+    try {
+      const { emergencyId, latitude, longitude, accuracy } = data || {};
 
-    if (!emergencyId || latitude === undefined || longitude === undefined) {
-      return;
-    }
+      if (!emergencyId || latitude === undefined || longitude === undefined) {
+        return;
+      }
 
-    const room = `emergency:${emergencyId}`;
+      const lat = Number(latitude);
+      const lng = Number(longitude);
+      if (
+        !Number.isFinite(lat) ||
+        !Number.isFinite(lng) ||
+        lat < -90 ||
+        lat > 90 ||
+        lng < -180 ||
+        lng > 180
+      ) {
+        return;
+      }
 
-    // User must actually be inside this emergency room.
-    if (!socket.rooms.has(room)) {
-      console.log(
-        `❌ User ${socket.user.id} attempted unauthorized location update`,
+      const room = `emergency:${emergencyId}`;
+
+      // User must actually be inside this emergency room.
+      if (!socket.rooms.has(room)) {
+        console.log(
+          `❌ User ${socket.user.id} attempted unauthorized location update`,
+        );
+        return;
+      }
+
+      const updated = await guardianService.handleLocationUpdate(
+        emergencyId,
+        lat,
+        lng,
       );
-      return;
+
+      // Do not broadcast stale locations after resolve/cancel.
+      if (!updated) {
+        socket.leave(room);
+        socket.emit("emergencyEnded", { emergencyId });
+        return;
+      }
+
+      console.log(
+        `📍 Emergency ${emergencyId} | User ${socket.user.id}: ${lat}, ${lng}`,
+      );
+
+      const locationUpdate = {
+        latitude: lat,
+        longitude: lng,
+        ...(accuracy != null && Number.isFinite(Number(accuracy))
+          ? { accuracy: Number(accuracy) }
+          : {}),
+        timestamp: new Date().toISOString(),
+      };
+
+      io.to(`guardian:${emergencyId}`).emit("location:update", locationUpdate);
+
+      io.to(room).emit("receiveLocation", {
+        emergencyId,
+        userId: socket.user.id,
+        latitude: lat,
+        longitude: lng,
+        ...(accuracy != null && Number.isFinite(Number(accuracy))
+          ? { accuracy: Number(accuracy) }
+          : {}),
+      });
+    } catch (error) {
+      console.error("❌ sendLocation error:", error.message);
     }
-
-    const updated = await guardianService.handleLocationUpdate(
-      emergencyId,
-      latitude,
-      longitude,
-    );
-
-    // Do not broadcast stale locations after resolve/cancel or invalid GPS.
-    if (!updated) {
-      socket.leave(room);
-      socket.emit("emergencyEnded", { emergencyId });
-      return;
-    }
-
-    console.log(
-      `📍 Emergency ${emergencyId} | User ${socket.user.id}: ${latitude}, ${longitude}`,
-    );
-
-    const locationUpdate = {
-      latitude: Number(latitude),
-      longitude: Number(longitude),
-      ...(accuracy != null && Number.isFinite(Number(accuracy))
-        ? { accuracy: Number(accuracy) }
-        : {}),
-      timestamp: new Date().toISOString(),
-    };
-
-    io.to(`guardian:${emergencyId}`).emit("location:update", locationUpdate);
-
-    io.to(room).emit("receiveLocation", {
-      emergencyId,
-      userId: socket.user.id,
-      latitude: Number(latitude),
-      longitude: Number(longitude),
-      ...(accuracy != null && Number.isFinite(Number(accuracy))
-        ? { accuracy: Number(accuracy) }
-        : {}),
-    });
   });
 
   socket.on("disconnect", () => {

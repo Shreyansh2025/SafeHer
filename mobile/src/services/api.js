@@ -41,7 +41,9 @@ api.interceptors.response.use(
     const requestUrl = error.config?.url || "";
 
     const isAuthRequest =
-      requestUrl.includes("/login") || requestUrl.includes("/register");
+      requestUrl.includes("/login") ||
+      requestUrl.includes("/register") ||
+      requestUrl.includes("/auth/google");
 
     if (status === 401 && !isAuthRequest) {
       try {

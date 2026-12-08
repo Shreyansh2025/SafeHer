@@ -7,6 +7,7 @@ const Notification = require('./Notification');
 const Admin = require('./Admin');
 const GuardianLink = require('./GuardianLink');
 const EmergencyEvent = require('./EmergencyEvent');
+const UserQr = require('./UserQr');
 
 User.hasMany(EmergencyContact, {
     foreignKey: 'userId',
@@ -72,6 +73,16 @@ EmergencyEvent.belongsTo(Emergency, {
     foreignKey: 'emergencyId'
 });
 
+// User QR
+User.hasOne(UserQr, {
+    foreignKey: 'userId',
+    onDelete: 'CASCADE'
+});
+
+UserQr.belongsTo(User, {
+    foreignKey: 'userId'
+});
+
 module.exports = {
     sequelize,
     User,
@@ -80,5 +91,6 @@ module.exports = {
     Notification,
     Admin,
     GuardianLink,
-    EmergencyEvent
+    EmergencyEvent,
+    UserQr
 };
