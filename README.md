@@ -97,6 +97,39 @@ For full database schemas, exact REST/Socket.IO contracts, and technical notes, 
 |---|---|
 | ![Mobile SOS Trigger & Safe Demo Mode](./docs/screenshots/mobile-sos-dashboard.png) | ![Mobile Live Tracking Map](./docs/screenshots/mobile-live-map.png) |
 
+### IoT Hardware SOS Trigger Prototype (`Arduino/` + `NodeMCU/`)
+
+![SafeHer IoT SOS Trigger Hardware Prototype](./docs/screenshots/hardware-iot-trigger.jpg)
+
+The SafeHer hardware prototype pairs a **5V Arduino Uno/Nano** (handling immediate local panic input, siren audio, and LED status feedback) with a **3.3V ESP8266 NodeMCU** (bridging triggers and backend status updates over Wi-Fi HTTPS to `/api/iot`).
+
+#### Board Roles
+
+| Board | Firmware | Role |
+|---|---|---|
+| **Arduino Uno / Nano** (ATmega328P, 5V) | [`Arduino/Arduino.ino`](./Arduino/Arduino.ino) | Reads the active-LOW panic button, drives the 5-second dual-tone passive piezo siren (`1800 Hz` / `1000 Hz`), toggles Red/Green status LEDs, pulses `SIGNAL` LOW to trigger the NodeMCU, and monitors `STATUS_PIN` to reset back to Safe once the emergency is resolved. |
+| **NodeMCU ESP8266** (ESP-12E, 3.3V) | [`NodeMCU/NodeMCU.ino`](./NodeMCU/NodeMCU.ino) | Connects to 2.4 GHz Wi-Fi (`WiFi.setAutoReconnect(true)`), waits for `SOS_PIN` idle-HIGH readiness, sends authenticated HTTPS `POST /api/iot/sos` requests on active-LOW trigger, and polls `GET /api/iot/status?userId=<id>` every 5 seconds to mirror backend active state on `STATUS_OUT`. |
+
+#### Hardware Pinout & Wiring Table
+
+| Arduino Uno/Nano Pin | Signal / Component | Direction | Level Shifting / Notes | NodeMCU ESP8266 / Peripheral |
+|---|---|---|---|---|
+| **D2 (`BUTTON`)** | Momentary Tactile SOS Button | Input (`INPUT_PULLUP`) | Active-LOW (`LOW` = pressed) | Push button → `GND` |
+| **D3 (`SIGNAL`)** | SOS Trigger Out | Arduino → NodeMCU | **5V → 3.3V voltage divider** (e.g., 1 kΩ + 2 kΩ resistors to `GND`); active-LOW pulse (~5 s) | **D7 (`GPIO13` / `SOS_PIN`)** |
+| **D4 (`STATUS_PIN`)** | Backend Active Status In | NodeMCU → Arduino | Direct wire (3.3V `HIGH` is valid on 5V Arduino); active-HIGH | **D6 (`GPIO12` / `STATUS_OUT`)** |
+| **D5 (`RED_LED`)** | Active SOS Indicator | Output | Active-HIGH via ~220 Ω current-limiting resistor | Red 5 mm LED → `GND` |
+| **D6 (`GREEN_LED`)** | Safe / Idle Indicator | Output | Active-HIGH via ~220 Ω current-limiting resistor (default `HIGH`) | Green 5 mm LED → `GND` |
+| **D8 (`BUZZER`)** | Emergency Siren | Output (`tone()`) | Alternating `1800 Hz` / `1000 Hz` (250 ms × 10 cycles = 5 s) | Passive Piezo Buzzer → `GND` |
+| **GND** | Common Ground | Shared Reference | Required between both boards and breadboard rail | **NodeMCU `GND`** + Breadboard `GND` |
+| **USB / 5V** | Power Supply | Power | Independent USB power (NodeMCU onboard regulator steps 5V → 3.3V) | Arduino USB-B & NodeMCU Micro-USB |
+
+#### End-to-End Hardware & API Workflow
+
+1. **Idle / Ready State:** On boot, the Arduino sets `SIGNAL = HIGH`, `GREEN_LED = HIGH`, and `RED_LED = LOW`. The NodeMCU connects to Wi-Fi (using credentials in gitignored `NodeMCU/secrets.h`), verifies `SOS_PIN` is `HIGH` (`SYSTEM READY`), and performs an initial status sync.
+2. **Physical Panic Trigger:** Pressing the tactile button on Arduino `D2` pulls it `LOW`. The Arduino immediately switches `GREEN_LED` off, lights `RED_LED`, pulls `D3 (SIGNAL)` `LOW`, and sounds the 5-second dual-tone piezo siren on `D8` before releasing `D3` back `HIGH`.
+3. **Authenticated HTTPS Dispatch:** Detecting `D7 (GPIO13) == LOW` through the 5V→3.3V divider, the NodeMCU sends an HTTPS `POST /api/iot/sos` request with header `x-device-key` (`IOT_DEVICE_KEY`) and JSON payload `{ userId, latitude, longitude, address }`. The backend ([`backend/routes/iotRoutes.js`](./backend/routes/iotRoutes.js)) persists the `IOT` emergency (`201`, or `409` if already active) and starts parallel Guardian alert fan-out.
+4. **Closed-Loop Resolution Sync:** The NodeMCU polls `GET /api/iot/status?userId=<id>` every 5 seconds (and immediately after triggering). When the backend returns `"active":true`, NodeMCU drives `D6 (GPIO12)` `HIGH` so Arduino `D4` confirms active state; once resolved in the Mobile App, `"active":false` drops `D6` `LOW`, automatically clearing the Arduino back to `GREEN_LED = HIGH` and `RED_LED = LOW`.
+
 ### Android APK Release Download
 
 - Prebuilt Android preview APKs (built via EAS `preview` profile in [`mobile/eas.json`](./mobile/eas.json)) can be downloaded from the repository's **GitHub Releases** page (`Releases → Latest → Assets → safeher-preview.apk`).
@@ -112,7 +145,7 @@ SafeHer/
 ├── PROJECT_CONTEXT.md         # Complete technical baseline, DB schema, API & Socket inventory
 ├── .gitignore
 ├── docs/
-│   └── screenshots/           # Guardian Web & Mobile screenshots embedded in README.md
+│   └── screenshots/           # Guardian Web, Mobile & IoT hardware images embedded in README.md
 ├── backend/
 │   ├── .env.example           # Backend environment template (including DEMO_MODE)
 │   ├── .gitignore
