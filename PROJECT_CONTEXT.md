@@ -168,3 +168,36 @@ The Phase 1–4 fixes resolved the critical runtime, auth, schema, trial-timeout
 2. **Mobile:** Populate `ProfileScreen` stats (`Contacts`, `Alerts`, `Safe`) from live APIs and replace the 4 "Coming Soon" menu items; add real reverse-geocoding `address` payload; configure a proper release signing keystore in `android/app/build.gradle` and restrict `usesCleartextTraffic` to debug builds only; compress the remaining 2.13 MB (`safeher-home-background.png`) and 1.64 MB (`safeher-background.png`) background PNGs to WebP.
 3. **Guardian Web:** Consider server-side phone masking (`••••••3210`) if privacy requirements prohibit exposing full `tel:` numbers in the JSON payload.
 4. **Local Untracked Clutter (outside Git — manual cleanup):** Local gitignored `backend/*.md` (5 files), `mobile/*.md` (7 files), `backend/.agents/`, `backend/skills-lock.json`, `mobile/.claude/`, and commented keys inside local `backend/.env` remain untouched on disk — move or scrub them outside the workspace using the commands provided in the final report.
+
+---
+
+## 7. Practical Demo Runbook, Connectivity & Gotchas
+
+### Why Mobile Previously Needed Same Wi-Fi (and How to Avoid It)
+1. **Expo Metro Dev Server (LAN mode):** Running `npx expo start` in default LAN mode serves the JS bundle from the laptop's LAN IP (`:8081`), which fails on college Wi-Fi with AP/client isolation.
+   - **Avoid it:** Use an installed Android **Preview/Release APK** (bundles JS; needs no Metro), or `adb reverse tcp:8081 tcp:8081` + `npx expo start --dev-client -c` over USB, or `npx expo start --dev-client --tunnel -c` (`@expo/ngrok` is already installed).
+2. **Local Backend LAN IP (`mobile/.env`):** Copying `mobile/.env.example` points `EXPO_PUBLIC_API_URL` to a private LAN IP (`http://192.168.x.x:3000/api`).
+   - **Current disk state:** `mobile/.env` is intentionally absent, so `mobile/src/utils/constants.js` automatically falls back to the deployed Render backend (`https://safeher-ji7r.onrender.com/api` and `https://safeher-ji7r.onrender.com`), which works over 4G/5G or any Wi-Fi.
+
+### Critical Pre-Demo Gotchas
+- **Render Cold Start vs. 10s Axios Timeout:** `mobile/src/services/api.js` has `timeout: 10000`, while Render free tier cold-starts in ~30–60s. Always warm up `curl.exe -i https://safeher-ji7r.onrender.com/` 2–5 minutes before demoing.
+- **Native Modules vs. Expo Go:** Voice SOS (`expo-speech-recognition`), Android background service (`react-native-background-actions`), and Google Sign-In require the **custom Android dev/preview build**, not stock Expo Go.
+- **Google Sign-In Env:** Without `mobile/.env` setting `EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID`, Google Sign-In stays unconfigured; use email/password login or create `mobile/.env` with `EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID` matching backend `GOOGLE_WEB_CLIENT_ID`.
+- **1-Hour User JWT & Single Active SOS (`409`):** Re-login right before the demo so the 1h JWT doesn't expire, and resolve any previous `ACTIVE` test SOS in History to prevent HTTP `409`.
+- **Guardian CORS (`backend/routes/guardianRoutes.js`):** Only `GUARDIAN_WEB_URL`, `localhost:5173/4173`, and `127.0.0.1:5173/4173` are allowed. Opening Guardian Web via a LAN IP or tunnel URL without matching `GUARDIAN_WEB_URL` triggers a CORS error.
+- **WebSocket-Only Transport:** Both `mobile/src/services/socket.js` and `guardian-web/src/services/socketService.js` use `transports: ["websocket"]` (no polling fallback). A phone hotspot avoids college firewall WS blocks.
+- **Database Port & Remote MySQL:** `backend/config/database.js` requires `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST` (defaults to port `3306`; `DB_PORT` is not wired). Local `backend/.env` points to a remote MySQL host, so local backend still needs internet.
+- **Twilio Voice Fallback:** If `TWILIO_VOICE_NUMBER` is unset, `twilioService.js` falls back to `TWILIO_PHONE_NUMBER`. Verify recipient numbers on Twilio/Vonage trial accounts (and join WhatsApp Sandbox if applicable), or use Demo Mode.
+- **NodeMCU Hardware Requirements:**
+  - Create gitignored `NodeMCU/secrets.h` from `NodeMCU/secrets.example.h` with a **2.4 GHz** phone hotspot SSID/password (ESP8266 does not support 5 GHz or captive-portal Wi-Fi), matching `IOT_DEVICE_KEY`, and the exact demo `SAFEHER_IOT_USER_ID`, then flash before demoing.
+  - `NodeMCU.ino` uses `WiFiClientSecure`, so `SAFEHER_BACKEND_BASE_URL` **must be `https://`** (Render or an HTTPS tunnel, **not** plain `http://192.168.x.x:3000`).
+  - If `POST /api/iot/sos` fails, Arduino `STATUS_PIN` never goes `HIGH`, leaving Arduino locked in `sosActive = true` until reset.
+
+### Recommended Demo Modes (Plans A / B / C)
+- **Plan A (Primary — Cloud + 2.4 GHz Phone Hotspot):** Warm up Render (`curl.exe -i https://safeher-ji7r.onrender.com/`), use deployed Vercel Guardian Web (`https://safeher-guardian-three.vercel.app`), run Mobile via installed Preview APK (or USB `adb reverse tcp:8081 tcp:8081` / `npx expo start --dev-client --tunnel -c`), and connect NodeMCU to the 2.4 GHz hotspot.
+- **Plan B (Local Backend + HTTPS Tunnel):** Run `cd backend && npm start` and expose port `3000` via `cloudflared tunnel --url http://localhost:3000` (or `ngrok http 3000`). Point `mobile/.env`, `guardian-web/.env`, and `NodeMCU/secrets.h` to the HTTPS tunnel URL, set `GUARDIAN_WEB_URL=http://localhost:5173`, and run `cd guardian-web && npm run dev`.
+- **Plan C (Safe Fallback — Zero Telecom/Network Risk):** Toggle **Demo Mode** on Mobile Dashboard (`simulate: true`, real DB + Socket.IO stream, no Twilio/Vonage), or open `https://safeher-guardian-three.vercel.app/demo/active` (or `/demo/resolved`, `/demo/cancelled`) for a 100% browser-only interactive walkthrough.
+
+### Demo Summary: Completed vs. In Progress
+- **Completed:** JWT email/password & Google OAuth, emergency contacts CRUD, multi-trigger SOS (button, shake, voice, Android foreground service, Arduino+NodeMCU IoT), non-blocking parallel Twilio WhatsApp/Voice + Vonage SMS dispatch, real-time Socket.IO GPS + notification + timeline streaming on Mobile & Guardian Web, public `/qr/:token` emergency card, Admin monitoring views, and isolated Demo Simulation mode.
+- **In Progress / Future Hardening:** Refresh tokens (beyond 1h JWT expiry), DB transaction for `createEmergency` race protection, per-device IoT keys & TLS certificate pinning on NodeMCU, live `ProfileScreen` stats + replacing 4 "Coming Soon" menu items + reverse-geocoded addresses, and production DLT/non-trial telecom sender setup.
